@@ -4,13 +4,16 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.mockito.ArgumentMatchers.any
+import org.mockito.Mockito.doAnswer
 import org.mockito.Mockito.doThrow
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.`when`
+import org.springframework.http.HttpStatus
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.SimpleTransactionStatus
+import org.springframework.web.server.ResponseStatusException
 import team.startup.application.domain.application.presentation.dto.ManagedOwnerParticipant
 import team.startup.application.domain.application.presentation.dto.ManagedParticipantCommand
 import team.startup.application.domain.application.presentation.dto.OwnerApplicationParty
@@ -65,6 +68,14 @@ class ParticipantQrFeatureTests {
         disable()
         assertEquals(ExpoFeature.DISABLED, assertThrows<FeatureDisabledException> { admin().execute(expoId, 1) }.reason)
         assertEquals(ExpoFeature.DISABLED, assertThrows<FeatureDisabledException> { ownerQr() }.reason)
+        verify(gateway, never()).participantQr(expoId, 1, 1)
+    }
+
+    @Test
+    fun `Expo feature lookup failure returns 503 for both QR reads before calling Attendance`() {
+        doAnswer { ExpoFeature.unavailable() }.`when`(gateway).requireFeatures(expoId.toString(), ExpoFeature.QR_ADMISSION)
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, assertThrows<ResponseStatusException> { admin().execute(expoId, 1) }.statusCode)
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, assertThrows<ResponseStatusException> { ownerQr() }.statusCode)
         verify(gateway, never()).participantQr(expoId, 1, 1)
     }
 }
