@@ -346,6 +346,149 @@ class RegistrationHttpTests {
         verify(gateway, org.mockito.Mockito.never()).countStandard(EXPO_2, 7)
     }
 
+    // 일반 현장 등록 구 경로가 409로 막혀 아래 다섯 검사는 같은 처리를 타는 현장 연수자 경로로 옮겼다.
+    @Test
+    fun `대표자의 잘못된 직업 값은 User 호출 전에 거절한다`() {
+        val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
+        `when`(gateway.expoPeriod(EXPO_1)).thenReturn(ExpoPeriod(today.toString(), today.toString()))
+        `when`(gateway.form(EXPO_1, "TRAINEE", "FIELD", false)).thenReturn(
+            registrationForm("2020-01-01T00:00:00Z", "2020-01-02T00:00:00Z", listOf(field(1, "직업", "OCCUPATION"))),
+        )
+        val invalid = listOf("\"MIDDLE_HIGH_SCHOOL_STUDENT\"", "\"UNKNOWN\"", "\" GENERAL \"", "123", "[]", "{}")
+        for (occupation in invalid) {
+            mockMvc
+                .perform(
+                    post("/application/field/$EXPO_1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body("{\"직업\":$occupation}", "training-1")),
+                ).andExpect(status().isBadRequest)
+                .andExpect(jsonPath("$.code").value("ANSWER_INVALID"))
+                .andExpect(jsonPath("$.message").value("직업 답변이 올바르지 않습니다."))
+        }
+        verify(gateway, org.mockito.Mockito.times(invalid.size)).expoPeriod(EXPO_1)
+        verify(gateway, org.mockito.Mockito.times(invalid.size)).form(EXPO_1, "TRAINEE", "FIELD", false)
+        verifyNoMoreInteractions(gateway)
+    }
+
+    @Test
+    fun `선택 직업과 지역의 미응답은 null로 전달하고 원문과 스냅샷을 유지한다`() {
+        val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
+        val fields = listOf(field(1, "직업", "OCCUPATION"), field(2, "지역", "DEFAULT").copy(formType = "REGION"))
+        val questions =
+            fields.mapIndexed { order, it ->
+                RegistrationQuestion(it.id, it.title, order, it.formType, it.jsonData, it.otherJson, it.dynamicFormType)
+            }
+        `when`(gateway.expoPeriod(EXPO_1)).thenReturn(ExpoPeriod(today.toString(), today.toString()))
+        `when`(gateway.form(EXPO_1, "TRAINEE", "FIELD", false)).thenReturn(
+            registrationForm("2020-01-01T00:00:00Z", "2020-01-02T00:00:00Z", fields),
+        )
+        for ((index, answers) in listOf(
+            "{}",
+            "{\"직업\":null,\"지역\":null}",
+            "{\"직업\":\"\",\"지역\":\"\"}",
+            "{\"직업\":\"  \",\"지역\":\"  \"}",
+        ).withIndex()) {
+            val registration =
+                ParticipantRegistration(
+                    EXPO_1,
+                    "홍길동",
+                    "01012345678",
+                    answers,
+                    true,
+                    "FIELD",
+                    "training-1",
+                    null,
+                    null,
+                    "optional-$index",
+                    FORM_ID,
+                    questions,
+                )
+            `when`(gateway.participant("TRAINEE", registration)).thenReturn(ParticipantRegistrationResult(42, "01012345678"))
+            mockMvc
+                .perform(
+                    post("/application/field/$EXPO_1")
+                        .header("Idempotency-Key", "optional-$index")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(answers, "training-1")),
+                ).andExpect(status().isCreated)
+            verify(gateway).participant("TRAINEE", registration)
+        }
+    }
+
+    @Test
+    fun `필수 직업과 지역의 미응답은 User 호출 전에 거절한다`() {
+        val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
+        `when`(gateway.expoPeriod(EXPO_1)).thenReturn(ExpoPeriod(today.toString(), today.toString()))
+        val fields = listOf(field(1, "직업", "OCCUPATION"), field(2, "지역", "DEFAULT").copy(formType = "REGION"))
+        for (field in fields) {
+            `when`(gateway.form(EXPO_1, "TRAINEE", "FIELD", false)).thenReturn(
+                registrationForm("2020-01-01T00:00:00Z", "2020-01-02T00:00:00Z", listOf(field.copy(requiredStatus = true))),
+            )
+            for (answers in listOf("{}", "{\"${field.title}\":null}", "{\"${field.title}\":\"\"}", "{\"${field.title}\":\"  \"}")) {
+                mockMvc
+                    .perform(
+                        post("/application/field/$EXPO_1").contentType(MediaType.APPLICATION_JSON).content(body(answers, "training-1")),
+                    ).andExpect(status().isBadRequest)
+                    .andExpect(jsonPath("$.code").value("ANSWER_REQUIRED"))
+                    .andExpect(jsonPath("$.message").value("${field.title} 답변이 필요합니다."))
+            }
+        }
+        verify(gateway, org.mockito.Mockito.times(8)).expoPeriod(EXPO_1)
+        verify(gateway, org.mockito.Mockito.times(8)).form(EXPO_1, "TRAINEE", "FIELD", false)
+        verifyNoMoreInteractions(gateway)
+    }
+
+    @Test
+    fun `대문자 박람회 ID는 정규화해서 하위 서비스에 전달한다`() {
+        val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
+        `when`(gateway.expoPeriod(EXPO_1)).thenReturn(ExpoPeriod(today.toString(), today.toString()))
+        `when`(gateway.form(EXPO_1, "TRAINEE", "FIELD", false)).thenReturn(null)
+        val registration =
+            ParticipantRegistration(EXPO_1, "홍길동", "01012345678", "{}", true, "FIELD", "training-1", null, null, "request-1", null, null)
+        `when`(gateway.participant("TRAINEE", registration)).thenReturn(ParticipantRegistrationResult(42, "01012345678"))
+        mockMvc
+            .perform(
+                post("/application/field/${EXPO_1.uppercase()}")
+                    .header("Idempotency-Key", "request-1")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(body("{}", "training-1")),
+            ).andExpect(status().isCreated)
+        verify(gateway).participant("TRAINEE", registration)
+    }
+
+    @Test
+    fun `인증이 꺼진 박람회는 하이픈과 국가번호를 정규화한 번호를 전달한다`() {
+        val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
+        `when`(gateway.expoPeriod(EXPO_1)).thenReturn(ExpoPeriod(today.toString(), today.toString()))
+        `when`(gateway.form(EXPO_1, "TRAINEE", "FIELD", false)).thenReturn(null)
+        for ((index, phone) in listOf("010-1234-5678", "+82 10 12345678").withIndex()) {
+            val registration =
+                ParticipantRegistration(
+                    EXPO_1,
+                    "홍길동",
+                    "01012345678",
+                    "{}",
+                    true,
+                    "FIELD",
+                    "training-1",
+                    null,
+                    null,
+                    "phone-$index",
+                    null,
+                    null,
+                )
+            `when`(gateway.participant("TRAINEE", registration)).thenReturn(ParticipantRegistrationResult(42, "01012345678"))
+            mockMvc
+                .perform(
+                    post("/application/field/$EXPO_1")
+                        .header("Idempotency-Key", "phone-$index")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body("{}", "training-1").replace("01012345678", phone)),
+                ).andExpect(status().isCreated)
+            verify(gateway).participant("TRAINEE", registration)
+        }
+    }
+
     @Test
     fun `학교가 필요한 직업에 학교 답변이 없으면 참가자를 만들지 않는다`() {
         val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
