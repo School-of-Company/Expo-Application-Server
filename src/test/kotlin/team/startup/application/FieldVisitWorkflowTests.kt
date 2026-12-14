@@ -52,7 +52,7 @@ class FieldVisitWorkflowTests {
 
             override fun rollback(status: TransactionStatus) {}
         }
-    private val workflow = RegisterFieldVisitServiceImpl(gateway, visits, requests, TransactionTemplate(transactionManager), true, true)
+    private val workflow = RegisterFieldVisitServiceImpl(gateway, visits, requests, TransactionTemplate(transactionManager))
 
     @Test
     fun `혼합 일행은 오늘 PRE와 FIELD를 재사용하고 다른날과 신규 사람만 생성한다`() {

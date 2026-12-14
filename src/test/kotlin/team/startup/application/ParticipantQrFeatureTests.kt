@@ -41,15 +41,15 @@ class ParticipantQrFeatureTests {
 
     init {
         `when`(repository.confirmedRepresentatives(expoId, 1)).thenReturn(listOf(1))
-        `when`(repository.qrAvailable(expoId, 1, 1, false)).thenReturn(true)
+        `when`(repository.qrAvailable(expoId, 1, 1)).thenReturn(true)
         `when`(gateway.participantQr(expoId, 1, 1)).thenReturn(qr)
         `when`(gateway.managedParty(expoId, "session"))
             .thenReturn(OwnerApplicationParty(listOf(ManagedOwnerParticipant(1, "Owner", null, true))))
     }
 
-    private fun admin() = GetAdminParticipantQrServiceImpl(gateway, repository, mock(AdminParticipantGateway::class.java), true, manager)
+    private fun admin() = GetAdminParticipantQrServiceImpl(gateway, repository, mock(AdminParticipantGateway::class.java), manager)
 
-    private fun owner() = GetParticipantQrServiceImpl(gateway, repository, true, manager)
+    private fun owner() = GetParticipantQrServiceImpl(gateway, repository, manager)
 
     private fun ownerQr() = owner().execute(ParticipantQrCommand(ManagedParticipantCommand(expoId, "session"), 1))
 

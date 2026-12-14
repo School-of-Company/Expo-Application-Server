@@ -184,8 +184,9 @@ class OwnerApplicationTests {
         assertEquals(mapper.readTree("""{"101":"yes"}"""), program.answers)
         assertEquals(listOf("CONFIRMED"), program.history.map { it.status })
         assertTrue(program.applied)
-        assertFalse(program.cancellable)
-        assertEquals("EXTERNAL_CONTRACT_REQUIRED", program.cancellationBlockedReason)
+        // 출석 전달이 언제나 켜져 있어 User·Attendance 상태를 읽고 취소할 수 있다.
+        assertTrue(program.cancellable)
+        assertEquals("", program.cancellationBlockedReason)
         val json = mapper.writeValueAsString(response)
         assertFalse(json.contains("phoneNumber") || json.contains("sessionId") || json.contains("code"))
         failure(HttpStatus.NOT_FOUND) { cancel.execute(cancelCommand("3")) }
@@ -412,6 +413,8 @@ class OwnerApplicationTests {
 
     @Test
     fun `promotion skips waiting participants without confirmed preregistration`() {
+        // 회차 전날 00:00 KST 전이라 참여 제안 대신 자동 승급한다.
+        currentDefinition = definition.copy(startedAt = "2099-12-30T00:00:00Z")
         val confirmed = applyProgram.execute(programCommand())
         val stale = applyProgram.execute(programCommand(2))
         val next = applyProgram.execute(programCommand(99).copy(sessionId = "other"))
@@ -954,6 +957,18 @@ class OwnerApplicationTests {
                                 ObjectMapper().writeValueAsString(session)
                             }
 
+                            // 출석 전달이 언제나 켜져 있어 신청 조회가 User·Attendance 취소 상태를 읽는다.
+                            path.endsWith("standard-participants/cancellation-status") -> {
+                                val id = ObjectMapper().readTree(body).path("participantId").asLong()
+                                """{"participantId":$id,"representative":${id == 1L},"entered":false,"traineeLinked":false,"linkedTraineeId":null}"""
+                            }
+
+                            path.endsWith("/cancellation-status") -> {
+                                val id = path.split('/')[5].toLong()
+                                """{"participantId":$id,"representative":${id == 1L},"entered":false,"programAttended":false,""" +
+                                    """"traineeLinked":false,"linkedTraineeId":null,"guardState":null}"""
+                            }
+
                             else -> {
                                 status = 404
                                 "{}"
@@ -972,12 +987,13 @@ class OwnerApplicationTests {
 
         @DynamicPropertySource @JvmStatic
         fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("application.program-sessions.enabled") { true }
             registry.add("application.program-sessions.reconcile-delay") { 3600000 }
             registry.add("application.registration.expo-internal-token") { "test-token" }
             registry.add("application.registration.user-internal-token") { "test-token" }
             registry.add("application.registration.expo-url") { "http://127.0.0.1:${server.address.port}" }
             registry.add("application.registration.user-url") { "http://127.0.0.1:${server.address.port}" }
+            registry.add("application.attendance.url") { "http://127.0.0.1:${server.address.port}" }
+            registry.add("application.attendance.internal-token") { "test-token" }
         }
     }
 }

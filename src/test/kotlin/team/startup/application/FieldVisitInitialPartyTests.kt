@@ -136,7 +136,6 @@ class FieldVisitInitialPartyTests {
                 "token",
                 attendanceUrl = url,
                 attendanceToken = "token",
-                fieldVisitsEnabled = true,
                 fieldVisits = visits,
             )
         service =
@@ -145,8 +144,6 @@ class FieldVisitInitialPartyTests {
                 visits,
                 FieldVisitRequestRepository(jdbc, mapper),
                 TransactionTemplate(DataSourceTransactionManager(dataSource)),
-                true,
-                true,
                 PreregisterSessionRepository(jdbc, mapper),
                 mapper = mapper,
             )

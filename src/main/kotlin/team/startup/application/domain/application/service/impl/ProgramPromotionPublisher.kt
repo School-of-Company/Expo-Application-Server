@@ -3,7 +3,6 @@ package team.startup.application.domain.application.service.impl
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.beans.factory.annotation.Value
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.kafka.core.KafkaTemplate
@@ -15,7 +14,6 @@ import tools.jackson.databind.ObjectMapper
 import java.util.concurrent.TimeUnit
 
 @Configuration
-@ConditionalOnProperty(name = ["application.promotions.enabled"], havingValue = "true")
 class ProgramPromotionKafkaConfig {
     @Bean
     fun programPromotionScheduler(): ThreadPoolTaskScheduler = ThreadPoolTaskScheduler().apply { setThreadNamePrefix("program-promotion-") }
@@ -30,7 +28,6 @@ class ProgramPromotionKafkaConfig {
 }
 
 @Component
-@ConditionalOnProperty(name = ["application.promotions.enabled"], havingValue = "true")
 class ProgramPromotionPublisher(
     private val repository: ProgramPromotionRepository,
     @Qualifier("promotionProducer") private val producer: KafkaTemplate<String, String>,

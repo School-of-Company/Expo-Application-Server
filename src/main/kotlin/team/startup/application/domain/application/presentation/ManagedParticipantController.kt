@@ -3,7 +3,6 @@ package team.startup.application.domain.application.presentation
 import io.swagger.v3.oas.annotations.Operation
 import jakarta.servlet.http.HttpServletRequest
 import org.springframework.beans.factory.annotation.Value
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
@@ -21,7 +20,6 @@ import team.startup.application.domain.application.service.GetProgramParticipant
 import java.util.UUID
 
 @RestController
-@ConditionalOnProperty(name = ["application.program-sessions.enabled"], havingValue = "true")
 class ManagedParticipantController(
     private val participants: GetProgramParticipantsService,
     private val qr: GetParticipantQrService,

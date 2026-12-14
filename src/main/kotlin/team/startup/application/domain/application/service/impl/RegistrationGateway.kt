@@ -139,11 +139,8 @@ class RegistrationGateway(
     @Value("\${application.registration.expo-internal-token:}") private val expoInternalToken: String,
     @Value("\${application.registration.form-internal-token:}") private val formInternalToken: String,
     @Value("\${application.registration.user-internal-token:}") private val userInternalToken: String,
-    @Value("\${application.program-sessions.enabled:false}") private val programSessionsEnabled: Boolean = false,
     @Value("\${application.attendance.url:}") private val attendanceUrl: String = "",
     @Value("\${application.attendance.internal-token:}") private val attendanceToken: String = "",
-    @Value("\${application.registration.enabled:false}") registrationEnabled: Boolean = false,
-    @Value("\${application.field-visits.enabled:false}") private val fieldVisitsEnabled: Boolean = false,
     private val fieldVisits: FieldVisitRegistrationRepository? = null,
     private val circuits: DownstreamCircuits = DownstreamCircuits(),
     private val clock: Clock = Clock.systemUTC(),
@@ -151,17 +148,8 @@ class RegistrationGateway(
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build()
 
     init {
-        if (registrationEnabled) {
-            mapOf("EXPO" to expoInternalToken, "FORM" to formInternalToken, "USER" to userInternalToken).forEach { (target, token) ->
-                require(
-                    token.isNotBlank(),
-                ) { "APPLICATION_REGISTRATION_${target}_INTERNAL_TOKEN must be configured when registration is enabled" }
-            }
-            if (fieldVisitsEnabled) {
-                require(attendanceUrl.isNotBlank() && attendanceToken.isNotBlank()) {
-                    "APPLICATION_ATTENDANCE_URL and APPLICATION_ATTENDANCE_INTERNAL_TOKEN must be configured for field visits"
-                }
-            }
+        mapOf("EXPO" to expoInternalToken, "FORM" to formInternalToken, "USER" to userInternalToken).forEach { (target, token) ->
+            require(token.isNotBlank()) { "APPLICATION_REGISTRATION_${target}_INTERNAL_TOKEN must be configured" }
         }
     }
 
@@ -180,7 +168,7 @@ class RegistrationGateway(
         programIds: List<Long>,
         existing: Boolean = false,
     ): List<ProgramSessionDefinition> {
-        if (!programSessionsEnabled || programIds.isEmpty()) return emptyList()
+        if (programIds.isEmpty()) return emptyList()
         if (expoUrl.isBlank()) throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "프로그램 정책 공급자 주소가 없습니다.")
         val canonicalExpo = UUID.fromString(expoId).toString()
         val ids = programIds.distinct().sorted()
@@ -299,7 +287,7 @@ class RegistrationGateway(
         participantId: Long,
     ): ManagedParticipantSelection {
         val phoneNumber = participantSessionPhone(expoId, sessionId)
-        val visit = if (fieldVisitsEnabled) fieldVisits?.find(UUID.fromString(expoId), participantId, fieldVisitToday()) else null
+        val visit = fieldVisits?.find(UUID.fromString(expoId), participantId, fieldVisitToday())
         if (visit?.cancellationPending == true) {
             throw ResponseStatusException(HttpStatus.CONFLICT, "FIELD_CANCELLATION_PENDING")
         }
@@ -329,27 +317,8 @@ class RegistrationGateway(
         }
         return ManagedParticipantSelection(
             if (occupation.isNull) null else occupation.stringValue(),
-            if (fieldVisitsEnabled) {
-                visit?.status == "ACTIVE" && !visit.cancellationPending && !visit.deliveryPending
-            } else {
-                fieldRegistered(participants.get(0), UUID.fromString(expoId), participantId)
-            },
+            visit?.status == "ACTIVE" && !visit.cancellationPending && !visit.deliveryPending,
         )
-    }
-
-    // 옛 User 응답에는 applicationType이 없다. 없으면 현장 등록으로 보지 않아 현장 자격이 닫힌 채로 남는다.
-    private fun fieldRegistered(
-        node: JsonNode,
-        expoId: UUID,
-        participantId: Long,
-    ): Boolean {
-        if (fieldVisitsEnabled) {
-            val visit = fieldVisits?.find(expoId, participantId, fieldVisitToday())
-            return visit?.status == "ACTIVE" && !visit.cancellationPending && !visit.deliveryPending
-        }
-        val type = node.get("applicationType") ?: return false
-        if (!type.isString || type.stringValue() !in setOf("PRE", "FIELD")) invalidManagedResponse()
-        return type.stringValue() == "FIELD"
     }
 
     private fun fieldVisitToday() = java.time.LocalDate.ofInstant(clock.instant(), ExpoProgramTime.seoul)
@@ -379,18 +348,14 @@ class RegistrationGateway(
             invalidManagedResponse()
         }
         val visits =
-            if (fieldVisitsEnabled) {
-                fieldVisits
-                    ?.findToday(
-                        expoId,
-                        participants.toList().map {
-                            it.path("participantId").asLong()
-                        },
-                        fieldVisitToday(),
-                    ).orEmpty()
-            } else {
-                emptyMap()
-            }
+            fieldVisits
+                ?.findToday(
+                    expoId,
+                    participants.toList().map {
+                        it.path("participantId").asLong()
+                    },
+                    fieldVisitToday(),
+                ).orEmpty()
         val party =
             OwnerApplicationParty(
                 (0 until participants.size()).map { index ->
@@ -411,15 +376,11 @@ class RegistrationGateway(
                         name.stringValue(),
                         if (occupation.isNull) null else occupation.stringValue(),
                         representative.asBoolean(),
-                        if (fieldVisitsEnabled) {
-                            visits[id.asLong()]?.let {
-                                it.status == "ACTIVE" && !it.cancellationPending &&
-                                    !it.deliveryPending
-                            } ==
-                                true
-                        } else {
-                            fieldRegistered(node, expoId, id.asLong())
-                        },
+                        visits[id.asLong()]?.let {
+                            it.status == "ACTIVE" && !it.cancellationPending &&
+                                !it.deliveryPending
+                        } ==
+                            true,
                         school?.takeIf { it.isString }?.stringValue(),
                         school != null,
                         node.path("applicationType").asString() == "FIELD",

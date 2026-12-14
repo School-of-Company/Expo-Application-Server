@@ -1,7 +1,6 @@
 package team.startup.application.domain.application.service.impl
 
 import org.slf4j.LoggerFactory
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.scheduling.annotation.EnableScheduling
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
@@ -12,7 +11,6 @@ import java.util.concurrent.TimeUnit
 
 @Component
 @EnableScheduling
-@ConditionalOnProperty(name = ["application.registration.enabled"], havingValue = "true")
 class PreregisterRecoveryScheduler(
     private val reservations: PreregisterReservationRepository,
     private val workflow: PreregisterRegistrationWorkflow,

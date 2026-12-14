@@ -129,7 +129,7 @@ class ProgramSessionAdmission(
         ledger.lockParticipant(command.participantId)
         replay(command)?.let { return it }
         val currentField =
-            fieldEligibility?.current(UUID.fromString(command.expoId), command.participantId, !preregistered, command.onsite)
+            fieldEligibility?.current(UUID.fromString(command.expoId), command.participantId, command.onsite)
                 ?: !preregistered
         if (!command.onsite || !currentField) preregisterEligibility(definition, command, lock = true)
         waitlist.lock(definition)

@@ -323,7 +323,7 @@ class StudentGuardianBatchAdmission(
             .filterNot { id ->
                 val managed = party.participants.single { it.participantId == id }
                 val current =
-                    fieldEligibility?.current(command.key.expoId, id, managed.fieldRegistered, command.onsite) ?: managed.fieldRegistered
+                    fieldEligibility?.current(command.key.expoId, id, command.onsite) ?: managed.fieldRegistered
                 command.onsite && current
             }.firstNotNullOfOrNull { ledger.preregisterIneligibility(definition, it, lock = lock) }
             ?.let { throw ResponseStatusException(HttpStatus.FORBIDDEN, it.name) }

@@ -44,8 +44,6 @@ internal fun PreregisterReservation.blocks(participantIds: Collection<Long>?): B
 class PreregisterReservationRepository(
     private val jdbc: JdbcTemplate,
     private val mapper: ObjectMapper,
-    @org.springframework.beans.factory.annotation.Value("\${application.field-visits.enabled:false}") private val fieldVisitsEnabled:
-        Boolean = false,
     private val fieldVisits: FieldVisitRegistrationRepository? = null,
 ) {
     fun dueCounts(excludedExpos: Set<UUID> = emptySet()): List<Pair<UUID, Long>> {
@@ -381,8 +379,7 @@ class PreregisterReservationRepository(
                 expoId,
                 representativeId,
             )
-        if (fieldVisitsEnabled) return requireNotNull(fieldVisits).activeParticipantIds(expoId, partyIds + ledger).size
-        return (partyIds.toSet() + ledger - cancelledCompanions(expoId, representativeId).toSet()).size
+        return requireNotNull(fieldVisits).activeParticipantIds(expoId, partyIds + ledger).size
     }
 
     /** 같은 전화번호(숫자만)로 이미 저장된 대표자 일행의 취소된 동행자. 대표자 재신청에서 쓴다. */

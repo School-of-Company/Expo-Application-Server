@@ -1,6 +1,5 @@
 package team.startup.application.global.security
 
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.core.annotation.Order
@@ -12,7 +11,6 @@ import org.springframework.security.web.servlet.util.matcher.PathPatternRequestM
 import org.springframework.security.web.util.matcher.OrRequestMatcher
 
 @Configuration
-@ConditionalOnProperty(name = ["application.program-sessions.enabled"], havingValue = "true")
 class ProgramSessionSecurityConfig {
     @Bean
     @Order(1)

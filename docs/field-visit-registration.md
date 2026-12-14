@@ -56,10 +56,10 @@ User와 Attendance 공통 projection은 `PUT /internal/expos/{expoId}/participan
 
 기존 User FIELD, 생성 시각, 과거 방문일 미기록 자료로 오늘 등록을 추정하지 않는다. V42 backfill은 없다. 옛 FIELD는 미상으로 남고 오늘 권한이 필요하면 세션 소유자가 명시적으로 오늘 등록을 요청한다. 기존 QR·participantId·프로필은 보존한다.
 
-1. 문자 알림 V41 → 방문일 원장 V42 → 취소 복구 V43 및 읽기 원천을 먼저 배포한다. `APPLICATION_FIELD_VISITS_ENABLED=false`가 기본이다. 이때 기존 등록·자격 계약은 유지된다.
+1. 문자 알림 V41 → 방문일 원장 V42 → 취소 복구 V43 및 읽기 원천을 먼저 배포한다. (이후 변경) `APPLICATION_FIELD_VISITS_ENABLED`는 없앴다. 현장 방문은 언제나 켜져 있고 박람회별 `FIELD_REGISTRATION`이 정한다.
 2. User#202와 Attendance#204를 배포하고 같은 세대 terminal·과거 세대 fence·신규 exact mapping·날짜별 첫입장/취소 경합을 실제 서버 조합으로 확인한다.
 3. #310 V43 취소 소비와 Report#92를 준비한다. Report 새 전체 원장은 Application source가 없으면 누락 성공 대신 실패한다.
-4. Client#860의 선택/신규 구분·결과 소비, Gateway 익명 라우팅·세션/CSRF 전달, Expo/User/Attendance/Report 토큰·URL을 확인한 뒤 서버 flag를 활성화한다. 등록 POST enablement와 Attendance delivery 설정도 켠다. Client 코드는 이 작업에서 수정하지 않는다.
+4. Client#860의 선택/신규 구분·결과 소비, Gateway 익명 라우팅·세션/CSRF 전달, Expo/User/Attendance/Report 토큰·URL을 확인한다. 서버 env 스위치는 없고 박람회별 `FIELD_REGISTRATION`으로 켠다. Client 코드는 이 작업에서 수정하지 않는다.
 
 flag가 켜지면 기존 `/application/field/standard/{expoId}`는 409 `FIELD_VISIT_SELECTION_REQUIRED`로 닫고 새 경로로 전환한다. 구버전 Application으로 롤백하면 날짜별 자격/취소를 소비하지 못하므로 flag를 끄는 것만으로 호환됐다고 판단하지 않는다. 데이터와 provider projection을 보존한 채 등록 트래픽을 닫고 배포 버전을 함께 맞춘다. 운영 DB 이관·배포·실제 QR 스캔·SMS는 별도 승인된 rollout 검증이 필요하다.
 

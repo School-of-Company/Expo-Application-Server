@@ -32,14 +32,13 @@
 ```yaml
 application:
   notifications:
-    enabled: false              # APPLICATION_NOTIFICATIONS_ENABLED
-    bootstrap-servers: ""       # APPLICATION_NOTIFICATIONS_BOOTSTRAP_SERVERS
-    publish-from: ""            # APPLICATION_NOTIFICATIONS_PUBLISH_FROM (켤 때 필수, 고정 활성화 시각)
+    bootstrap-servers: ""       # APPLICATION_NOTIFICATIONS_BOOTSTRAP_SERVERS (필수)
+    publish-from: ""            # APPLICATION_NOTIFICATIONS_PUBLISH_FROM (필수, 고정 활성화 시각)
     expo-ids: ""                # APPLICATION_NOTIFICATIONS_EXPO_IDS (쉼표 구분, 비면 전체)
     topic: notification.sms.requested
 ```
 
-- `enabled=false`(기본)이면 행을 쌓지 않는다. 비활성 기간의 이력이 나중에 발송 대상이 되지 않는다.
+- env on/off(`APPLICATION_NOTIFICATIONS_ENABLED`)는 없앴다. 행은 언제나 쌓고, 박람회별 on/off는 Notification이 발송 직전에 `AUTO_NOTIFICATION`으로 재확인한다.
 - `publish-from`보다 이전에 쌓인 행은 발행하지 않는다. 과거 이력은 소급 발송하지 않는다.
 - `expo-ids`가 있으면 그 박람회만 쌓고 발행한다(테스트 박람회 한정).
 

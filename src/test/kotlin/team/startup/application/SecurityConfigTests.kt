@@ -27,7 +27,6 @@ import org.testcontainers.postgresql.PostgreSQLContainer
 @SpringBootTest(
     properties = [
         "eureka.client.enabled=false",
-        "application.registration.enabled=false",
         "spring.security.user.name=user",
         "spring.security.user.password=password",
         "management.endpoints.web.exposure.include=health,prometheus,info,env",
@@ -94,17 +93,6 @@ class SecurityConfigTests {
     }
 
     @Test
-    fun `program public entry stays disabled by default`() {
-        mockMvc.perform(get("/application/program-session-csrf")).andExpect(status().isUnauthorized)
-        mockMvc
-            .perform(
-                post("/application/expos/0199c000-0000-7000-8000-000000000001/program-sessions/STANDARD/1/applications")
-                    .with(csrf())
-                    .with(user("admin")),
-            ).andExpect(status().isNotFound)
-    }
-
-    @Test
     fun `관리자 신청 현황 SSE는 기본값에서 인증 전에 404다`() {
         // 켜져 있으면 Authorization 없는 요청은 401이다(AdminDataChangeHttpTests). 운영 판별 근거(docs/admin-data-change-events.md).
         val path = "/application/admin/expos/0199c000-0000-7000-8000-000000000001/events"
@@ -157,42 +145,6 @@ class SecurityConfigTests {
     }
 
     @Test
-    fun `비활성 등록 네 경로는 참가자 쿠키와 인증 주장으로 공개되지 않는다`() {
-        registrationPaths().forEach { path ->
-            mockMvc
-                .perform(
-                    post(path)
-                        .with(csrf())
-                        .cookie(Cookie("PARTICIPANT_SESSION", "unverified-session"))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(registrationBody),
-                ).andExpect(status().isUnauthorized)
-        }
-    }
-
-    @Test
-    fun `비활성 등록 네 경로는 일반 인증 사용자에게도 저장을 허용하지 않는다`() {
-        registrationPaths().forEach { path ->
-            mockMvc
-                .perform(
-                    post(path)
-                        .with(csrf())
-                        .with(user("representative"))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(registrationBody),
-                ).andExpect(status().isServiceUnavailable)
-        }
-    }
-
-    private fun registrationPaths() =
-        listOf(
-            "/application/$EXPO_ID",
-            "/application/pre-standard/$EXPO_ID",
-            "/application/field/$EXPO_ID",
-            "/application/field/standard/$EXPO_ID",
-        )
-
-    @Test
     fun `잔여석 GET은 공개지만 원장 조회 구현이 준비되지 않으면 503을 반환한다`() {
         val path = "/application/expos/0199c000-0000-7000-8000-000000000001/preregister-sessions/7/capacity"
         mockMvc.perform(get(path)).andExpect(status().isServiceUnavailable)
@@ -203,8 +155,6 @@ class SecurityConfigTests {
 
     companion object {
         private const val EXPO_ID = "0199c000-0000-7000-8000-000000000001"
-        private val registrationBody =
-            """{"name":"대표자","phoneNumber":"01012345678","informationJson":"{}","personalInformationStatus":true,"trainingId":"training-1","sessionId":7,"verified":true}"""
 
         @Container
         @ServiceConnection

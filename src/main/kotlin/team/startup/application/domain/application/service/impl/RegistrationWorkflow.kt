@@ -24,8 +24,6 @@ class RegistrationWorkflow(
     private val preregistration: PreregisterRegistrationWorkflow,
     private val attendance: SessionAttendanceOutbox,
     private val reservations: PreregisterReservationRepository,
-    @org.springframework.beans.factory.annotation.Value("\${application.field-visits.enabled:false}") private val fieldVisitsEnabled:
-        Boolean = false,
     private val clock: Clock = Clock.systemUTC(),
 ) {
     private val occupations = CompanionAnswers.occupations
@@ -53,7 +51,7 @@ class RegistrationWorkflow(
         participantType: String,
         applicationType: String,
     ): PreregisterRegistrationReceipt? {
-        if (participantType == "STANDARD" && applicationType == "FIELD" && fieldVisitsEnabled) {
+        if (participantType == "STANDARD" && applicationType == "FIELD") {
             throw ResponseStatusException(HttpStatus.CONFLICT, "FIELD_VISIT_SELECTION_REQUIRED")
         }
         var request = command.request

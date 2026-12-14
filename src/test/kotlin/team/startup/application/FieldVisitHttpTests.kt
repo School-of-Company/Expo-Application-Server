@@ -36,7 +36,7 @@ import java.util.UUID
 
 @WebMvcTest(FieldVisitController::class, InternalFieldVisitController::class)
 @Import(InternalSecurityConfig::class, InternalTokenVerifier::class)
-@TestPropertySource(properties = ["application.internal-token=test-token", "application.registration.enabled=true"])
+@TestPropertySource(properties = ["application.internal-token=test-token"])
 class FieldVisitHttpTests {
     @Test
     fun `방문일 등록 400은 공개 사유만 본문에 싣는다`() {

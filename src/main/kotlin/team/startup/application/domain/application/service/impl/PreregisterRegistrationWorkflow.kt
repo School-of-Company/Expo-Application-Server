@@ -1,7 +1,6 @@
 package team.startup.application.domain.application.service.impl
 
 import org.slf4j.LoggerFactory
-import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Component
 import org.springframework.transaction.annotation.Propagation
@@ -32,8 +31,6 @@ class PreregisterRegistrationWorkflow(
     private val mapper: ObjectMapper,
     private val waitlist: PreregisterWaitlist,
     private val companions: PreregisterCompanionPolicy,
-    @Value("\${application.attendance.enabled:false}") private val attendanceEnabled: Boolean,
-    @Value("\${application.registration.waitlist-intake-enabled:false}") private val waitlistIntake: Boolean,
     private val retryLimit: ReservationRetryLimit,
     private val notifications: ApplicationNotifications,
 ) {
@@ -104,12 +101,6 @@ class PreregisterRegistrationWorkflow(
         request: ParticipantRegistration,
         applicants: Int,
     ): PreregisterRegistrationReceipt {
-        if (!attendanceEnabled) {
-            throw ResponseStatusException(
-                HttpStatus.SERVICE_UNAVAILABLE,
-                "참여 서비스 회차 통지를 활성화해야 합니다.",
-            )
-        }
         val expoId = UUID.fromString(request.expoId)
         val sessionId = command.request.sessionId ?: badSessionRequest("사전등록 회차 ID가 필요합니다.")
         val observation = ledger.observe(expoId, sessionId)
@@ -145,7 +136,7 @@ class PreregisterRegistrationWorkflow(
                     }
                     val waits =
                         repository.preregisterWaits(definition, applicants, categories, queued) {
-                            waitlistIntake && waitlist.accepts(definition)
+                            waitlist.accepts(definition)
                         }
                     if (waits) {
                         reservations.insertWaiting(expoId, key, sessionId, fingerprint, snapshot, applicants, categories)
@@ -301,9 +292,6 @@ class PreregisterRegistrationWorkflow(
         participantIds: List<Long>,
         idempotencyKey: String?,
     ): PreregisterRegistrationReceipt {
-        if (!attendanceEnabled) {
-            throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "참여 서비스 회차 통지를 활성화해야 합니다.")
-        }
         val representativeId = party.representativeId ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "신청한 일행이 없습니다.")
         val attendees =
             participantIds.map { id ->
@@ -371,7 +359,7 @@ class PreregisterRegistrationWorkflow(
                     }
                     val waits =
                         repository.preregisterWaits(definition, applicants, categories, queued) {
-                            waitlistIntake && waitlist.accepts(definition)
+                            waitlist.accepts(definition)
                         }
                     reservations.insertSessionAddition(
                         expoId,
@@ -461,12 +449,6 @@ class PreregisterRegistrationWorkflow(
         requestId: String,
         registrationRequest: Boolean = false,
     ) {
-        if (!attendanceEnabled) {
-            throw ResponseStatusException(
-                HttpStatus.SERVICE_UNAVAILABLE,
-                "참여 서비스 회차 통지를 활성화해야 합니다.",
-            )
-        }
         val reservation =
             requireNotNull(
                 ledger.transactions.execute {

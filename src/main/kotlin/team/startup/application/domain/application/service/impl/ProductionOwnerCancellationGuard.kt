@@ -1,6 +1,5 @@
 package team.startup.application.domain.application.service.impl
 
-import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Component
 import org.springframework.transaction.annotation.Propagation
@@ -32,7 +31,6 @@ class ProductionOwnerCancellationGuard(
     private val statuses: AttendanceCancellationStatusGateway,
     private val participants: AdminCancellationParticipantGateway,
     private val programAttendances: AdminAttendanceGateway,
-    @Value("\${application.attendance.enabled:false}") private val attendanceEnabled: Boolean = false,
 ) : OwnerCancellationGuard {
     override fun recover(command: CancelOwnerApplicationCommand) {
         deliveries.lock(command).use {
@@ -126,9 +124,6 @@ class ProductionOwnerCancellationGuard(
         programId: Long,
     ): OwnerCancellationGuard.Permit {
         require(command.type != OwnerApplicationType.PREREGISTER)
-        if (!attendanceEnabled) {
-            throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "출석 취소 전달이 활성화되지 않았습니다.")
-        }
         val status = participants.status(command.expoId, participantId)
         val type = ProgramSessionType.valueOf(command.type.name)
         val person = if (type == ProgramSessionType.TRAINING) status.linkedTraineeId else participantId
@@ -150,9 +145,6 @@ class ProductionOwnerCancellationGuard(
         prepare: () -> Pair<Long?, Instant>,
         acquire: (UUID) -> Unit,
     ): OwnerCancellationGuard.Permit {
-        if (!attendanceEnabled) {
-            throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "출석 취소 전달이 활성화되지 않았습니다.")
-        }
         val lock = deliveries.lock(command)
         var operationId: UUID? = null
         try {

@@ -137,11 +137,14 @@ class ProgramSessionApplicationTests {
                 "tb_program_session_history, tb_program_session_receipt, tb_program_session_application, " +
                 "tb_standard_program_application, tb_training_program_application, tb_training_application_version, " +
                 "tb_training_operation_receipt, tb_deleted_standard_program, tb_deleted_training_program, " +
-                "tb_preregister_application, tb_preregister_session_state RESTART IDENTITY",
+                "tb_preregister_application, tb_preregister_session_state, tb_field_visit_registration RESTART IDENTITY CASCADE",
         )
+        // 현장 방문이 언제나 켜져 있어 현장 신청은 오늘(테스트 시계 KST) 회차 확정이나 오늘 현장 방문을 본다.
+        // 회차는 오늘 시작해 2100년까지 이어진다.
         jdbc.update(
-            "INSERT INTO tb_preregister_session_state (expo_id, session_id, definition) VALUES (?, 1, '{\"startedAt\":\"2000-01-01T00:00:00Z\",\"endedAt\":\"2100-01-01T00:00:00Z\"}')",
+            "INSERT INTO tb_preregister_session_state (expo_id, session_id, definition) VALUES (?, 1, ?)",
             UUID.fromString(EXPO),
+            """{"startedAt":"${TODAY}T00:00:00+09:00","endedAt":"2100-01-01T00:00:00Z"}""",
         )
         jdbc.update(
             "INSERT INTO tb_preregister_application (expo_id, session_id, representative_id, participant_id, status) " +
@@ -1541,9 +1544,10 @@ class ProgramSessionApplicationTests {
         // #261: 오전 회차 확정자도 오후 프로그램에 현장 신청한다. 사전 신청과 일행 화면의 사전 판정은 시간 겹침을 그대로 본다.
         capacity = 2
         admissionCapacities = "\"preRegistrationCapacity\":1,\"onsiteCapacity\":1$ONSITE_OPEN"
+        // 오늘 회차라 현장 신청 자격이 있고, 2030년 프로그램과는 시간이 겹치지 않는다.
         jdbc.update(
-            "UPDATE tb_preregister_session_state SET definition = " +
-                "'{\"startedAt\":\"2030-01-01T00:00:00Z\",\"endedAt\":\"2030-01-01T01:00:00Z\"}'",
+            "UPDATE tb_preregister_session_state SET definition = ?",
+            """{"startedAt":"${TODAY}T00:00:00+09:00","endedAt":"${TODAY}T01:00:00+09:00"}""",
         )
         assertEquals(
             "SESSION_TIME_MISMATCH",
@@ -3316,6 +3320,22 @@ class ProgramSessionApplicationTests {
             .response.status
     }
 
+    // User FIELD 참가자를 오늘 유효한 현장 방문으로 맞춘다.
+    private fun fieldVisits() {
+        jdbc.update("DELETE FROM tb_field_visit_registration WHERE expo_id = ?", UUID.fromString(EXPO))
+        fieldIds.forEach { id ->
+            jdbc.update(
+                "INSERT INTO tb_field_visit_registration " +
+                    "(id,expo_id,participant_id,visit_date,status,generation,registered_at,delivery_pending) " +
+                    "VALUES (?,?,?,?::date,'ACTIVE',1,CURRENT_TIMESTAMP,false)",
+                UUID.randomUUID(),
+                UUID.fromString(EXPO),
+                id,
+                TODAY,
+            )
+        }
+    }
+
     private fun addParticipant(id: Long) {
         jdbc.update(
             "INSERT INTO tb_preregister_application (expo_id, session_id, representative_id, participant_id, status) VALUES (?, 1, 1, ?, 'CONFIRMED')",
@@ -3936,6 +3956,7 @@ class ProgramSessionApplicationTests {
         admissionCapacities = "\"preRegistrationCapacity\":1,\"onsiteCapacity\":2$ONSITE_OPEN"
         managedIds = listOf(1, 2, 3, 4, 5)
         fieldIds = setOf(4, 5)
+        fieldVisits()
         addParticipant(3)
         service.execute(command())
         val waiting = service.execute(command(participant = 2))
@@ -3983,6 +4004,7 @@ class ProgramSessionApplicationTests {
         assertEquals(403, error.statusCode.value())
         managedIds = listOf(1, 2, 3, 4)
         fieldIds = setOf(3)
+        fieldVisits()
         // User가 사전 등록(PRE)으로 저장했지만 확정된 사전등록 원장이 없는 참가자는 현장 등록자가 아니다
         val notField = assertThrows(ResponseStatusException::class.java) { onsiteService.execute(command(participant = 4)) }
         assertEquals(403, notField.statusCode.value())
@@ -3992,6 +4014,7 @@ class ProgramSessionApplicationTests {
         capacity = 3
         managedIds = listOf(1, 2, 3)
         fieldIds = setOf(3)
+        fieldVisits()
         admissionCapacities = null
         assertThrows(ProgramApplicationConflictException::class.java) { onsiteService.execute(command(participant = 3)) }
         assertEquals(0L, count("tb_program_session_application"))
@@ -4003,6 +4026,7 @@ class ProgramSessionApplicationTests {
         admissionCapacities = "\"preRegistrationCapacity\":1,\"onsiteCapacity\":2$ONSITE_OPEN"
         managedIds = listOf(1, 2, 3)
         fieldIds = setOf(3)
+        fieldVisits()
         val path = "/application/expos/$EXPO/program-sessions/STANDARD/1/onsite-applications"
         val body = """{"participantId":3,"formVersion":1,"answers":{"101":"a"}}"""
         mvc
@@ -5140,6 +5164,9 @@ class ProgramSessionApplicationTests {
     }
 
     companion object {
+        // reset()의 테스트 시계(2026-10-11T10:00:00Z)의 KST 날짜다.
+        private const val TODAY = "2026-10-11"
+
         private const val EXPO = "aaaaaaaa-0000-0000-0000-000000000043"
         private const val FORM = "00000000-0000-0000-0000-000000000001"
         private const val OWNER_CANCEL_PHONE = "0107000"
@@ -5522,9 +5549,7 @@ class ProgramSessionApplicationTests {
         @DynamicPropertySource @JvmStatic
         fun properties(registry: DynamicPropertyRegistry) {
             registry.add("application.legacy-trainee-attribution.enabled") { true }
-            registry.add("application.program-sessions.enabled") { true }
             registry.add("application.program-sessions.reconcile-delay") { 3600000 }
-            registry.add("application.promotion-offers.enabled") { true }
             registry.add("application.promotion-offers.bootstrap-servers") { "127.0.0.1:9" }
             registry.add("application.promotion-offers.response-url") { "https://client.example/application/forms/{expoId}" }
             registry.add("application.promotion-offers.delay-ms") { 3600000 }

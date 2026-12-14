@@ -9,7 +9,7 @@ import team.startup.application.domain.application.service.impl.PromotionOfferPo
 import java.time.Instant
 
 class PromotionOfferPolicyTests {
-    private val policy = PromotionOfferPolicy(true, "https://client.example/application/forms/{expoId}")
+    private val policy = PromotionOfferPolicy("https://client.example/application/forms/{expoId}")
 
     private fun kst(value: String): Instant =
         java.time.OffsetDateTime
@@ -17,13 +17,12 @@ class PromotionOfferPolicyTests {
             .toInstant()
 
     @Test
-    fun `offers start at 00 KST on the day before the session date and disabled keeps automatic promotion`() {
+    fun `offers start at 00 KST on the day before the session date`() {
         val start = kst("2030-01-01T00:30:00")
         assertEquals(kst("2029-12-31T00:00:00"), policy.switchAt(start))
         assertFalse(policy.offerMode(start, kst("2029-12-30T23:59:59.999999")))
         assertTrue(policy.offerMode(start, kst("2029-12-31T00:00:00")))
         assertTrue(policy.offerMode(null, kst("2020-01-01T00:00:00")))
-        assertFalse(PromotionOfferPolicy(false, "").offerMode(start, kst("2029-12-31T12:00:00")))
         assertEquals(kst("2030-01-01T11:00:00"), policy.programStart("2030-01-01 11:00"))
         assertEquals(null, policy.programStart("not a time"))
     }
@@ -52,8 +51,8 @@ class PromotionOfferPolicyTests {
     }
 
     @Test
-    fun `enabling offers requires an https response page`() {
-        assertThrows(IllegalArgumentException::class.java) { PromotionOfferPolicy(true, "") }
-        assertThrows(IllegalArgumentException::class.java) { PromotionOfferPolicy(true, "http://client.example/{expoId}") }
+    fun `offers require an https response page`() {
+        assertThrows(IllegalArgumentException::class.java) { PromotionOfferPolicy("") }
+        assertThrows(IllegalArgumentException::class.java) { PromotionOfferPolicy("http://client.example/{expoId}") }
     }
 }

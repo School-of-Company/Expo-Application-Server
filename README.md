@@ -14,10 +14,8 @@ Gateway 통합 문서는 Config의 `gateway-dev.yml`에 `docs.services`와
 `publicPaths`의 `GET /application/v3/api-docs`가 적용된 뒤 사용할 수 있습니다.
 운영 프로필에는 문서 공개 라우팅을 등록하지 않습니다.
 
-`APPLICATION_PROGRAM_SESSIONS_ENABLED`는 기본 `false`입니다. `true`이면 기존
-내부 apply/replace도 Expo #71의 실제 회차 정의를 조회하고 정책이 설정된 신규
-신청을 폼 없는 구형 경로로 추가하지 못하게 합니다. 공급자 계약이 준비된 환경에서만
-활성화하세요. 공개 프로그램 신청 API와 운영 프로그램 폼 어댑터는 아직 제공하지 않습니다.
+프로그램 신청은 env 스위치 없이 언제나 켜져 있습니다. 내부 apply/replace도 Expo #71의 실제 회차
+정의를 조회하고, 박람회별 on/off는 Expo 정의의 `featureEnabled`가 정합니다.
 
 Application #47의 V6~V8을 통합하였습니다. V6~V8 다음 V9/V9_1 순서로 적용해야 합니다.
 신규 연수자의 ID는 정원 수용 판정 뒤 User 연결 호출로 처음 얻으므로 현재는
@@ -67,11 +65,10 @@ Application 구현 완료와 공개 접수 활성화는 별도로 판정합니�
 5. `APPLICATION_REGISTRATION_EXPO_URL`, `APPLICATION_REGISTRATION_FORM_URL`,
    `APPLICATION_REGISTRATION_USER_URL`과 서비스별 `APPLICATION_REGISTRATION_*_INTERNAL_TOKEN`을
    수신 서비스 토큰에 맞춥니다. `APPLICATION_INTERNAL_TOKEN`은 Application 자신의 수신 검증에만
-   쓰이며 송신 토큰으로 대체되지 않습니다. 등록을 켜면 Expo/Form/User 토큰이 없을 때 기동이 실패합니다.
-   `APPLICATION_ATTENDANCE_URL`, `APPLICATION_ATTENDANCE_INTERNAL_TOKEN`을 설정하고
-   `APPLICATION_ATTENDANCE_ENABLED=true`로 켜야 일반 사전등록이 가능합니다.
-6. Gateway/Config의 등록·잔여석 경로, 참가자 쿠키 전달과 브라우저 요청 보호를 확인한 뒤
-   `APPLICATION_REGISTRATION_ENABLED=true`로 공개합니다. 기본값은 계속 `false`입니다.
+   쓰이며 송신 토큰으로 대체되지 않습니다. Expo/Form/User 토큰이 없으면 기동이 실패합니다.
+   `APPLICATION_ATTENDANCE_URL`, `APPLICATION_ATTENDANCE_INTERNAL_TOKEN`이 없어도 기동이 실패합니다.
+6. Gateway/Config의 등록·잔여석 경로, 참가자 쿠키 전달과 브라우저 요청 보호를 확인합니다.
+   등록 경로는 env 스위치 없이 열려 있고, 박람회별 `PRE_REGISTRATION`/`FIELD_REGISTRATION`이 받을지 정합니다.
    실제 QR 입장에서 User 이벤트와 Attendance 전달 사이의 시간 차도 확인합니다.
 
 공급자 코드와 HTTP 계약 테스트의 일치는 운영 배포 증거가 아닙니다.

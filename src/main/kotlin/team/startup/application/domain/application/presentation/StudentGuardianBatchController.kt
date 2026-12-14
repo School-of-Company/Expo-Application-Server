@@ -5,7 +5,6 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.validation.Valid
 import org.springframework.beans.factory.annotation.Value
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
@@ -25,7 +24,6 @@ import team.startup.application.domain.application.service.ApplyStudentGuardianB
 import java.util.UUID
 
 @RestController
-@ConditionalOnProperty(name = ["application.program-sessions.enabled"], havingValue = "true")
 class StudentGuardianBatchController(
     private val service: ApplyStudentGuardianBatchService,
     private val onsiteService: ApplyOnsiteStudentGuardianBatchService,

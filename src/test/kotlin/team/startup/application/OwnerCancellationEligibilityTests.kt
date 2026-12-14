@@ -139,15 +139,14 @@ class OwnerCancellationEligibilityTests {
             )
         `when`(gateway.managedParty(EXPO, COMMAND.sessionId, PHONE)).thenReturn(party)
         `when`(repository.applications(EXPO, party)).thenReturn(emptyList())
-        `when`(managed.qrAvailable(EXPO, 1, 1, true)).thenReturn(true)
-        `when`(managed.qrAvailable(EXPO, 2, 1, true)).thenReturn(true)
+        `when`(managed.qrAvailable(EXPO, 1, 1)).thenReturn(true)
+        `when`(managed.qrAvailable(EXPO, 2, 1)).thenReturn(true)
 
         val response = service().execute(COMMAND)
 
         assertEquals(emptyList<OwnerApplicationItem>(), response.applications)
         assertEquals(listOf(1L, 2L), response.qrParticipantIds)
-        verify(managed).qrAvailable(EXPO, 3, 1, false)
-        assertEquals(emptyList<Long>(), service(false).execute(COMMAND).qrParticipantIds)
+        verify(managed).qrAvailable(EXPO, 3, 1)
     }
 
     @Test
@@ -262,14 +261,7 @@ class OwnerCancellationEligibilityTests {
     }
 
     @Test
-    fun `disabled delivery and cancelled-only records make no remote status calls`() {
-        assertFalse(
-            service(false)
-                .execute(COMMAND)
-                .applications
-                .single()
-                .cancellable,
-        )
+    fun `cancelled-only records make no remote status calls`() {
         `when`(repository.applications(EXPO, PARTY)).thenReturn(listOf(APPLICATION.copy(status = "CANCELLED", applied = false)))
         assertFalse(
             service()
@@ -318,7 +310,7 @@ class OwnerCancellationEligibilityTests {
         }
     }
 
-    private fun service(enabled: Boolean = true): GetOwnerApplicationsServiceImpl =
+    private fun service(): GetOwnerApplicationsServiceImpl =
         GetOwnerApplicationsServiceImpl(
             gateway,
             repository,
@@ -335,7 +327,6 @@ class OwnerCancellationEligibilityTests {
             },
             managed,
             transactions,
-            enabled,
             fieldCancellation,
         )
 

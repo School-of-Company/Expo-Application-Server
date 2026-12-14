@@ -1,6 +1,5 @@
 package team.startup.application.domain.application.service.impl
 
-import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.annotation.Propagation
@@ -21,7 +20,6 @@ class GetPreregisterSessionCapacityServiceImpl(
     private val ledger: PreregisterSessionLedger,
     private val reservations: PreregisterReservationRepository,
     private val gateway: RegistrationGateway,
-    @Value("\${application.registration.waitlist-intake-enabled:false}") private val waitlistIntake: Boolean,
 ) : GetPreregisterSessionCapacityService {
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     override fun execute(query: PreregisterSessionCapacityQuery): PreregisterSessionCapacityResponse {
@@ -59,7 +57,7 @@ class GetPreregisterSessionCapacityServiceImpl(
                         (definition.capacity.toLong() - occupied).coerceAtLeast(0).toInt()
                     }
                 val waitingRemaining = ((waitingCapacity ?: 0) - waiting).coerceAtLeast(0).toInt()
-                val maxWaiting = if (definition.closed || !waitlistIntake) 0 else minOf(waitingRemaining, 5)
+                val maxWaiting = if (definition.closed) 0 else minOf(waitingRemaining, 5)
                 if (definition.targeted) {
                     // #173: totals would reveal teacher seats, so only the non-teacher count and teacher availability are public.
                     val (teacher, other) =
