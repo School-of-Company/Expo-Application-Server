@@ -579,6 +579,10 @@ class ManagedParticipantHttpTests {
                                 }
                             }
 
+                            path == "/internal/expo/$expo" -> {
+                                """{"features":${ExpoFeatureFixtures.json()},"startedDay":"2020-01-01","finishedDay":"2100-01-01","participantPhoneVerificationRequired":false,"participantPhoneVerificationRevision":0}"""
+                            }
+
                             path.endsWith("qr") -> {
                                 qrCalls.incrementAndGet()
                                 assertEquals("attendance-token", exchange.requestHeaders.getFirst("X-Internal-Token"))

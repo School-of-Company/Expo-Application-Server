@@ -35,6 +35,8 @@ class GetAdminParticipantQrServiceImpl(
         val field = fieldRepresentative != null
         val representative = confirmed.singleOrNull() ?: fieldRepresentative ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
         if (!attendanceEnabled) throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE)
+        // QR 입장을 끈 박람회는 QR을 내주지 않는다. 배포 스위치(env)가 먼저다.
+        gateway.requireFeatures(expoId.toString(), ExpoFeature.QR_ADMISSION)
         val response = gateway.participantQr(expoId, participantId, representative)
         if (!requireNotNull(reads.execute { repository.qrAvailable(expoId, participantId, representative, field) })) {
             throw ResponseStatusException(HttpStatus.NOT_FOUND)

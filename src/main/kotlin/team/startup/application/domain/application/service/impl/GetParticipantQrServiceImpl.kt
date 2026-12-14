@@ -37,6 +37,8 @@ class GetParticipantQrServiceImpl(
         }
         if (!available()) throw ResponseStatusException(HttpStatus.NOT_FOUND)
         if (!attendanceEnabled) throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE)
+        // QR 입장을 끈 박람회는 QR을 내주지 않는다. 배포 스위치(env)가 먼저다.
+        gateway.requireFeatures(command.owner.expoId.toString(), ExpoFeature.QR_ADMISSION)
         val response = gateway.participantQr(command.owner.expoId, command.participantId, representative)
         if (!available()) {
             throw ResponseStatusException(HttpStatus.NOT_FOUND)
