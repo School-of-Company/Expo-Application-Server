@@ -233,6 +233,8 @@ class ExpoChangedConsumer(
                     participantPhoneVerificationRequired = bool(expo, "participantPhoneVerificationRequired"),
                     participantPhoneVerificationRevision = revision,
                     deleting = bool(expo, "deleting"),
+                    // #287 features가 없거나 이상해도 메시지는 반영하고 기능 확인만 동기 조회로 넘긴다.
+                    features = ExpoFeature.parse(expo.get("features")),
                 ),
                 sessions,
             )

@@ -2,11 +2,13 @@
 
 관련: Expo [#212](https://github.com/School-of-Company/Expo-Expo-Server/issues/212), 발행 계약은 Expo `docs/expo-change-events.md`(Expo PR #213).
 
-Expo가 박람회 변경마다 발행하는 전체 상태 이벤트를 받아 Application DB에 읽기 전용 복사본을 두고, 관리자 그룹 발송의 박람회 제목 조회만 그 복사본으로 바꾼다. 기본은 꺼져 있고, 꺼져 있으면 소비자·프로젝션 읽기가 아예 뜨지 않아 지금과 같다.
+Expo가 박람회 변경마다 발행하는 전체 상태 이벤트를 받아 Application DB에 읽기 전용 복사본을 두고, 관리자 그룹 발송의 박람회 제목 조회와 `RegistrationGateway.requireFeatures` 기능 확인(#287)을 그 복사본으로 바꾼다. 기본은 꺼져 있고, 꺼져 있으면 소비자·프로젝션 읽기가 아예 뜨지 않아 지금과 같다.
 
 ## 무엇을 옮기고 무엇을 남기나
 
 프로젝션으로 읽는 값(켜져 있을 때)은 `GET /internal/expo/{id}`의 `title` 하나다(`AdminGroupMessageGateway.expoName`, 관리자 그룹 발송 `#{행사명}`). 표시용이라 이벤트 반영이 늦거나 실패해 옛 제목이 나가도 판단이 틀어지지 않는다.
+
+#287: `expo.features[].effectiveEnabled`를 `tb_expo_projection.features`(jsonb, key→boolean)에 둔다. `RegistrationGateway.requireFeatures`는 요청한 키가 모두 프로젝션에 있으면 그 값으로 판정한다(OFF 409 `FEATURE_DISABLED`). 행 없음·tombstone·삭제 중·`features` null·키 누락이면 MISS 로그를 남기고 기존 동기 조회로 넘어간다(해석 불가 503 그대로). `features`가 없거나 이상한 메시지도 나머지는 반영하고 `features`만 null로 둔다. 반영 지연 동안 옛 기능 값으로 판정할 수 있다.
 
 동기로 남기는 호출:
 

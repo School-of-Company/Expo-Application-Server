@@ -144,6 +144,7 @@ class RegistrationGateway(
     private val fieldVisits: FieldVisitRegistrationRepository? = null,
     private val circuits: DownstreamCircuits = DownstreamCircuits(),
     private val clock: Clock = Clock.systemUTC(),
+    private val projection: ExpoProjection? = null,
 ) {
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build()
 
@@ -523,7 +524,11 @@ class RegistrationGateway(
     fun requireFeatures(
         expoId: String,
         vararg keys: String,
-    ) = expoPeriod(expoId).requireFeatures(*keys)
+    ) {
+        // #287 프로젝션에 요청한 키가 모두 있으면 그것으로 판정하고, 아니면 기존처럼 Expo를 동기 조회한다.
+        val local = ExpoProjection.uuidOrNull(expoId)?.let { projection?.features(it) }
+        if (local != null && keys.all { it in local }) ExpoFeature.require(local, *keys) else expoPeriod(expoId).requireFeatures(*keys)
+    }
 
     fun form(
         expoId: String,
