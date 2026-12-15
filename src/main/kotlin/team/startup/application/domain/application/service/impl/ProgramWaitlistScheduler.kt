@@ -1,7 +1,6 @@
 package team.startup.application.domain.application.service.impl
 
 import org.slf4j.LoggerFactory
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.scheduling.annotation.EnableScheduling
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
@@ -11,7 +10,6 @@ import java.time.Clock
 
 @Component
 @EnableScheduling
-@ConditionalOnProperty(name = ["application.program-sessions.enabled"], havingValue = "true")
 class ProgramWaitlistScheduler(
     private val repository: ProgramWaitlistRepository,
     private val reconcile: ReconcileProgramSessionService,

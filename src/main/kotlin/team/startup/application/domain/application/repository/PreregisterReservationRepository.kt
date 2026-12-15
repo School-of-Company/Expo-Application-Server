@@ -44,8 +44,6 @@ internal fun PreregisterReservation.blocks(participantIds: Collection<Long>?): B
 class PreregisterReservationRepository(
     private val jdbc: JdbcTemplate,
     private val mapper: ObjectMapper,
-    @org.springframework.beans.factory.annotation.Value("\${application.field-visits.enabled:false}") private val fieldVisitsEnabled:
-        Boolean = false,
     private val fieldVisits: FieldVisitRegistrationRepository? = null,
 ) {
     fun dueCounts(excludedExpos: Set<UUID> = emptySet()): List<Pair<UUID, Long>> {
@@ -381,8 +379,17 @@ class PreregisterReservationRepository(
                 expoId,
                 representativeId,
             )
-        if (fieldVisitsEnabled) return requireNotNull(fieldVisits).activeParticipantIds(expoId, partyIds + ledger).size
-        return (partyIds.toSet() + ledger - cancelledCompanions(expoId, representativeId).toSet()).size
+        // 처리 중·대기 중인 회차 추가로 돌아오는 동행자는 [cancelledCompanions]처럼 현재 인원으로 센다. 동시 동행자 추가가 6명을 만들지 않게 한다.
+        val returning =
+            jdbc.query(
+                "SELECT DISTINCT jsonb_array_elements_text(result::jsonb -> 'participantIds')::bigint FROM tb_preregister_reservation " +
+                    "WHERE expo_id = ? AND session_addition AND state IN ('RESERVED', 'WAITING') " +
+                    "AND (result::jsonb ->> 'participantId')::bigint = ?",
+                { rs, _ -> rs.getLong(1) },
+                expoId,
+                representativeId,
+            )
+        return (requireNotNull(fieldVisits).activeParticipantIds(expoId, partyIds + ledger) + returning).size
     }
 
     /** 같은 전화번호(숫자만)로 이미 저장된 대표자 일행의 취소된 동행자. 대표자 재신청에서 쓴다. */

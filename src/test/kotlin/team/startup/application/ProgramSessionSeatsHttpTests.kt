@@ -32,7 +32,7 @@ import java.net.InetSocketAddress
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 
-@SpringBootTest(properties = ["eureka.client.enabled=false", "application.program-sessions.enabled=true"])
+@SpringBootTest(properties = ["eureka.client.enabled=false"])
 @AutoConfigureMockMvc
 @Testcontainers
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)

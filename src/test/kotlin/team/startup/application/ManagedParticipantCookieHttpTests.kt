@@ -24,7 +24,7 @@ import java.util.UUID
 
 @WebMvcTest(
     controllers = [ManagedParticipantController::class],
-    properties = ["application.program-sessions.enabled=true", "application.owner.session-cookie-name=OWNER_COOKIE"],
+    properties = ["application.owner.session-cookie-name=OWNER_COOKIE"],
 )
 @Import(
     ProgramSessionSecurityConfig::class,

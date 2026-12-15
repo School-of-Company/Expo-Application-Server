@@ -82,7 +82,6 @@ class RegistrationController(
     private val standardPreService: RegisterStandardPreService,
     private val traineeFieldService: RegisterTraineeFieldService,
     private val standardFieldService: RegisterStandardFieldService,
-    @Value("\${application.registration.enabled:false}") private val enabled: Boolean,
     @Value("\${application.owner.session-cookie-name:PARTICIPANT_SESSION}") private val sessionCookieName: String = "PARTICIPANT_SESSION",
 ) {
     @ExceptionHandler(ParticipantSessionException::class)
@@ -221,7 +220,6 @@ class RegistrationController(
         httpRequest: HttpServletRequest,
         execute: (RegistrationCommand) -> Any?,
     ): ResponseEntity<Any> {
-        if (!enabled) throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "박람회 등록이 비활성화되었습니다.")
         val session =
             httpRequest.cookies
                 .orEmpty()

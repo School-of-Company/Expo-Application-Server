@@ -34,8 +34,7 @@ import java.util.concurrent.atomic.AtomicReference
 // #199: 이미 신청한 일행이 참가자만 골라 다른 회차를 더한다. User에는 다시 저장하지 않는다.
 @SpringBootTest(
     properties = [
-        "eureka.client.enabled=false", "application.registration.enabled=true", "application.attendance.enabled=true",
-        "application.registration.waitlist-intake-enabled=true", "application.registration.recovery-delay-ms=3600000",
+        "eureka.client.enabled=false", "application.registration.recovery-delay-ms=3600000",
         "application.registration.waitlist-promotion-delay-ms=3600000", "application.attendance.poll-delay-ms=3600000",
     ],
 )

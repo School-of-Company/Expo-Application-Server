@@ -47,8 +47,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 @SpringBootTest(
     properties = [
-        "eureka.client.enabled=false", "application.registration.enabled=true", "application.attendance.enabled=true",
-        "application.registration.waitlist-intake-enabled=true", "application.registration.recovery-delay-ms=3600000",
+        "eureka.client.enabled=false", "application.registration.recovery-delay-ms=3600000",
         "application.registration.waitlist-promotion-delay-ms=3600000", "application.attendance.poll-delay-ms=3600000",
     ],
 )
@@ -987,7 +986,6 @@ class PreregisterWaitlistHttpTests {
             }
             registry.add("application.attendance.url") { "http://127.0.0.1:${server.address.port}" }
             registry.add("application.attendance.internal-token") { "supplier-token" }
-            registry.add("application.promotion-offers.enabled") { true }
             registry.add("application.promotion-offers.bootstrap-servers") { "127.0.0.1:9" }
             registry.add("application.promotion-offers.response-url") { "https://client.example/application/forms/{expoId}" }
             registry.add("application.promotion-offers.delay-ms") { 3600000 }

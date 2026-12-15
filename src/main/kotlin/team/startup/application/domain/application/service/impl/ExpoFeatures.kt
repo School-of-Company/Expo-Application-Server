@@ -14,6 +14,7 @@ object ExpoFeature {
     const val PRE_REGISTRATION = "PRE_REGISTRATION"
     const val FIELD_REGISTRATION = "FIELD_REGISTRATION"
     const val COMPANION_REGISTRATION = "COMPANION_REGISTRATION"
+    const val QR_ADMISSION = "QR_ADMISSION"
     const val AUTO_NOTIFICATION = "AUTO_NOTIFICATION"
     const val BULK_MESSAGE = "BULK_MESSAGE"
 
@@ -21,7 +22,14 @@ object ExpoFeature {
 
     // ExpoPeriod를 직접 만든 값(테스트 대역)의 기본값. Expo 응답은 expoPeriod()가 언제나 실제 값이나 null로 덮어쓴다.
     val ALL_ON: Map<String, Boolean> =
-        listOf(PRE_REGISTRATION, FIELD_REGISTRATION, COMPANION_REGISTRATION, AUTO_NOTIFICATION, BULK_MESSAGE).associateWith { true }
+        listOf(
+            PRE_REGISTRATION,
+            FIELD_REGISTRATION,
+            COMPANION_REGISTRATION,
+            QR_ADMISSION,
+            AUTO_NOTIFICATION,
+            BULK_MESSAGE,
+        ).associateWith { true }
 
     // `[{key, effectiveEnabled}]` 배열이 아니거나 항목이 하나라도 이상하면 null(해석 불가)이다.
     fun parse(node: JsonNode?): Map<String, Boolean>? {

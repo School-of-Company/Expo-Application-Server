@@ -38,7 +38,7 @@ import kotlin.test.assertEquals
 
 class RegistrationIntegrationContractTests {
     @Test
-    fun `네 등록 경로는 행사 설정과 세션을 확인한 후 인증 전화번호만 저장한다`() {
+    fun `세 등록 경로는 행사 설정과 세션을 확인한 후 인증 전화번호만 저장한다`() {
         val mapper = jacksonObjectMapper()
         val expoId = "0199c000-0000-7000-8000-000000000001"
         val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
@@ -134,13 +134,12 @@ class RegistrationIntegrationContractTests {
                             RegisterStandardPreServiceImpl(workflow),
                             RegisterTraineeFieldServiceImpl(workflow),
                             RegisterStandardFieldServiceImpl(workflow),
-                            true,
                             "CUSTOM_SESSION",
                         ),
                     ).build()
             val body =
                 """{"name":"person","phoneNumber":"01012345678","informationJson":"{}","personalInformationStatus":true,"trainingId":"training-1","sessionId":1}"""
-            for (route in listOf("", "/pre-standard", "/field", "/field/standard")) {
+            for (route in listOf("", "/pre-standard", "/field")) {
                 // 일반 사전등록은 행사 전날까지만 신규 접수한다(#171).
                 val startedDay = if (route == "/pre-standard") today.plusDays(1) else today
                 dates = """"features":${ExpoFeatureFixtures.json()},"startedDay":"$startedDay","finishedDay":"$startedDay""""
@@ -333,7 +332,7 @@ class RegistrationIntegrationContractTests {
     }
 
     @Test
-    fun `네 등록 경로는 현재 서비스 HTTP 계약과 동반자 스냅샷을 보존하고 집계 실패를 같은 키로 재시도한다`() {
+    fun `세 등록 경로는 현재 서비스 HTTP 계약과 동반자 스냅샷을 보존한다`() {
         val mapper = jacksonObjectMapper()
         val expoId = "0199c000-0000-7000-8000-000000000001"
         val clock = Clock.fixed(Instant.parse("2035-10-22T15:00:00Z"), ZoneOffset.UTC)
@@ -450,7 +449,6 @@ class RegistrationIntegrationContractTests {
                     RegisterStandardPreServiceImpl(workflow),
                     RegisterTraineeFieldServiceImpl(workflow),
                     RegisterStandardFieldServiceImpl(workflow),
-                    true,
                 )
             val mvc = MockMvcBuilders.standaloneSetup(controller).build()
             val answers = """{"거주 지역":"JEONNAM","동반자":[{"name":"동반자","occupation":"TEACHER","region":"GWANGJU","school":"광주고"}]}"""
@@ -464,7 +462,7 @@ class RegistrationIntegrationContractTests {
                     "sessionId" to 1,
                 )
             val body = mapper.writeValueAsString(request)
-            val routes = listOf("" to "TRAINEE", "/pre-standard" to "STANDARD", "/field" to "TRAINEE", "/field/standard" to "STANDARD")
+            val routes = listOf("" to "TRAINEE", "/pre-standard" to "STANDARD", "/field" to "TRAINEE")
             for ((index, route) in routes.withIndex()) {
                 // 일반 사전등록은 행사 전날까지만 신규 접수한다(#171).
                 startedDay = if (route.first == "/pre-standard") today.plusDays(1) else today
@@ -509,91 +507,7 @@ class RegistrationIntegrationContractTests {
                     assertEquals(mapper.readTree("[]"), sent.get("questions"))
                 }
             }
-            startedDay = today
-            assertEquals(List(2) { "/internal/expo/$expoId/standard-registrations/42" }, counts)
-            countAvailable = false
-            mvc
-                .perform(
-                    post(
-                        "/application/field/standard/$expoId",
-                    ).header("Idempotency-Key", "retry").contentType(MediaType.APPLICATION_JSON).content(body),
-                ).andExpect(status().isServiceUnavailable)
-            countAvailable = true
-            mvc
-                .perform(
-                    post(
-                        "/application/field/standard/$expoId",
-                    ).header("Idempotency-Key", "retry").contentType(MediaType.APPLICATION_JSON).content(body),
-                ).andExpect(status().isCreated)
-            assertEquals(requests[4], requests[5])
-            assertEquals(4, counts.size)
-
-            standardResponse =
-                """{"participantId":42,"phoneNumber":"01012345678","participantIds":[42,43,44]}"""
-            failedParticipantId = 43
-            mvc
-                .perform(
-                    post(
-                        "/application/field/standard/$expoId",
-                    ).header("Idempotency-Key", "group-retry").contentType(MediaType.APPLICATION_JSON).content(body),
-                ).andExpect(status().isServiceUnavailable)
-            assertEquals(listOf(42L, 43L), counts.drop(4).map { it.substringAfterLast('/').toLong() })
-            failedParticipantId = null
-            mvc
-                .perform(
-                    post(
-                        "/application/field/standard/$expoId",
-                    ).header("Idempotency-Key", "group-retry").contentType(MediaType.APPLICATION_JSON).content(body),
-                ).andExpect(status().isCreated)
-                .andExpect(content().string(""))
-            assertEquals(listOf(42L, 43L, 42L, 43L, 44L), counts.drop(4).map { it.substringAfterLast('/').toLong() })
-            assertEquals(requests[6], requests[7])
-
-            standardResponse =
-                (42..46).joinToString(prefix = "[", postfix = "]") { "{\"id\":$it,\"code\":\"code-$it\",\"representative\":${it == 42}}" }
-            mvc
-                .perform(
-                    post(
-                        "/application/field/standard/$expoId",
-                    ).header("Idempotency-Key", "group-five").contentType(MediaType.APPLICATION_JSON).content(body),
-                ).andExpect(status().isCreated)
-                .andExpect(content().string(""))
-            assertEquals((42L..46L).toList(), counts.takeLast(5).map { it.substringAfterLast('/').toLong() })
-
-            standardResponse = """{"participantId":42,"phoneNumber":"01012345678","participantIds":[44],"groupParticipantIds":[42,43,44]}"""
-            mvc
-                .perform(
-                    post("/application/field/standard/$expoId")
-                        .header("Idempotency-Key", "new-companions")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(body),
-                ).andExpect(status().isCreated)
-            assertEquals(listOf(42L, 43L, 44L), counts.takeLast(3).map { it.substringAfterLast('/').toLong() })
-
             val countBeforeInvalidResponse = counts.size
-            for (invalid in listOf(
-                "null",
-                "{\"participantId\":42,\"phoneNumber\":\"01012345678\",\"participantIds\":[]}",
-                "{\"participantId\":0,\"phoneNumber\":\"01012345678\",\"participantIds\":[43]}",
-                "[]",
-                "[{\"id\":0}]",
-                "[{\"id\":-1}]",
-                "[{\"id\":42},{\"id\":42}]",
-                "[{}]",
-                "[{\"id\":\"42\"}]",
-                "[{\"id\":1.5}]",
-                "[{\"id\":9223372036854775808}]",
-                "[{\"id\":1},{\"id\":2},{\"id\":3},{\"id\":4},{\"id\":5},{\"id\":6}]",
-            )) {
-                standardResponse = invalid
-                mvc
-                    .perform(
-                        post(
-                            "/application/field/standard/$expoId",
-                        ).header("Idempotency-Key", "invalid-list").contentType(MediaType.APPLICATION_JSON).content(body),
-                    ).andExpect(status().isBadGateway)
-                assertEquals(countBeforeInvalidResponse, counts.size)
-            }
             val requestsBeforeInvalidRegion = requests.size
             startedDay = today.plusDays(1)
             for (region in listOf("\"SEOUL\"", "\" JEONNAM \"", "123", "null", "[]", "{}", "\"\"")) {
@@ -639,7 +553,7 @@ class RegistrationIntegrationContractTests {
                 503 to 503,
             )) {
                 userStatus = upstream
-                for (route in listOf("/field/standard", "/field")) {
+                for (route in listOf("/field")) {
                     mvc
                         .perform(post("/application$route/$expoId").contentType(MediaType.APPLICATION_JSON).content(body))
                         .andExpect(status().`is`(expected))

@@ -146,10 +146,7 @@ class FieldVisitCancellationTests {
         }.`when`(gateway).projectCancellation(argument(target), argument(UUID(0, 0)))
     }
 
-    private fun service(
-        enabled: Boolean = true,
-        featureEnabled: Boolean = true,
-    ) = FieldVisitCancellation(visits, deliveries, policy, gateway, user, ledger, programs, trainings, enabled, featureEnabled)
+    private fun service() = FieldVisitCancellation(visits, deliveries, policy, gateway, user, ledger, programs, trainings)
 
     @Test
     fun `yesterday entry does not block unentered target visit even after event start and repeat keeps one event`() {
@@ -243,12 +240,10 @@ class FieldVisitCancellationTests {
     }
 
     @Test
-    fun `other expo other party missing generation and disabled provider fail closed`() {
+    fun `other expo other party and missing generation fail closed`() {
         failure("FIELD_NOT_FOUND") { service().execute(command.copy(expoId = UUID.randomUUID()), party) }
         failure("FIELD_NOT_FOUND") { service().execute(command, OwnerApplicationParty(emptyList())) }
         failure("FIELD_GENERATION_REQUIRED") { service().execute(command.copy(generation = null), party) }
-        failure("EXTERNAL_CONTRACT_REQUIRED") { service(false).execute(command, party) }
-        failure("EXTERNAL_CONTRACT_REQUIRED") { service(featureEnabled = false).execute(command, party) }
         current = current.copy(deliveryPending = true)
         assertEquals("REGISTRATION_IN_PROGRESS", service().items(expo, "session", party).single().cancellationBlockedReason)
         failure("APPLICATION_STATE_CHANGED") { service().execute(command, party) }

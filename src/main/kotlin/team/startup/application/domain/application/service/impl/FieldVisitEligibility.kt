@@ -1,6 +1,5 @@
 package team.startup.application.domain.application.service.impl
 
-import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Component
 import org.springframework.web.server.ResponseStatusException
@@ -13,16 +12,13 @@ import java.util.UUID
 @Component
 class FieldVisitEligibility(
     private val visits: FieldVisitRegistrationRepository,
-    @Value("\${application.field-visits.enabled:false}") private val enabled: Boolean,
     private val clock: Clock = Clock.systemUTC(),
 ) {
     fun current(
         expoId: UUID,
         participantId: Long,
-        fallback: Boolean,
         requireToday: Boolean = false,
     ): Boolean {
-        if (!enabled) return fallback
         val today = LocalDate.now(clock.withZone(ExpoProgramTime.seoul))
         val visit = visits.find(expoId, participantId, today)
         if (visit?.cancellationPending == true) throw ResponseStatusException(HttpStatus.CONFLICT, "FIELD_CANCELLATION_PENDING")
@@ -37,7 +33,6 @@ class FieldVisitEligibility(
         expoId: UUID,
         participantId: Long,
     ): Boolean {
-        if (!enabled) return true
         val today = LocalDate.now(clock.withZone(ExpoProgramTime.seoul))
         val visit = visits.find(expoId, participantId, today)
         if (visit?.cancellationPending == true) return false

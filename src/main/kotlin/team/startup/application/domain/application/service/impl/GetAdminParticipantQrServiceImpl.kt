@@ -1,6 +1,5 @@
 package team.startup.application.domain.application.service.impl
 
-import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import org.springframework.transaction.PlatformTransactionManager
@@ -18,7 +17,6 @@ class GetAdminParticipantQrServiceImpl(
     private val gateway: RegistrationGateway,
     private val repository: ManagedParticipantRepository,
     private val participants: AdminParticipantGateway,
-    @Value("\${application.attendance.enabled:false}") private val attendanceEnabled: Boolean,
     transactionManager: PlatformTransactionManager,
 ) : GetAdminParticipantQrService {
     private val reads = TransactionTemplate(transactionManager).apply { isReadOnly = true }
@@ -32,11 +30,11 @@ class GetAdminParticipantQrServiceImpl(
         val confirmed = requireNotNull(reads.execute { repository.confirmedRepresentatives(expoId, participantId) })
         // #261: 확정 사전등록이 없으면 User가 FIELD로 저장한 참가자만 User 일행의 대표자로 조회한다.
         val fieldRepresentative = if (confirmed.isEmpty()) participants.fieldRepresentative(expoId, participantId) else null
-        val field = fieldRepresentative != null
         val representative = confirmed.singleOrNull() ?: fieldRepresentative ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
-        if (!attendanceEnabled) throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE)
+        // QR 입장을 끈 박람회는 QR을 내주지 않는다.
+        gateway.requireFeatures(expoId.toString(), ExpoFeature.QR_ADMISSION)
         val response = gateway.participantQr(expoId, participantId, representative)
-        if (!requireNotNull(reads.execute { repository.qrAvailable(expoId, participantId, representative, field) })) {
+        if (!requireNotNull(reads.execute { repository.qrAvailable(expoId, participantId, representative) })) {
             throw ResponseStatusException(HttpStatus.NOT_FOUND)
         }
         return response

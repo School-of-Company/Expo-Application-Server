@@ -71,8 +71,8 @@ class ExpoProjectionReadTests {
             formUrl = "",
             userUrl = "",
             expoInternalToken = "expo-token",
-            formInternalToken = "",
-            userInternalToken = "",
+            formInternalToken = "form-token",
+            userInternalToken = "user-token",
             projection = projection,
         )
 

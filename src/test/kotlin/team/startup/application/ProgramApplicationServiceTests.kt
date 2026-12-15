@@ -9,6 +9,7 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.test.context.bean.override.mockito.MockitoBean
 import org.testcontainers.junit.jupiter.Container
 import org.testcontainers.junit.jupiter.Testcontainers
 import org.testcontainers.postgresql.PostgreSQLContainer
@@ -22,6 +23,7 @@ import team.startup.application.domain.application.presentation.dto.TraineeRefer
 import team.startup.application.domain.application.presentation.dto.TrainingProgramReference
 import team.startup.application.domain.application.service.ApplyStandardProgramsService
 import team.startup.application.domain.application.service.ApplyTrainingProgramsService
+import team.startup.application.domain.application.service.impl.RegistrationGateway
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -29,6 +31,10 @@ import java.util.concurrent.TimeUnit
 @SpringBootTest(properties = ["eureka.client.enabled=false"])
 @Testcontainers
 class ProgramApplicationServiceTests {
+    // 정책 없는 구형 내부 신청 경로를 본다. Expo 정의 조회는 빈 목록으로 대신한다.
+    @MockitoBean
+    private lateinit var gateway: RegistrationGateway
+
     @Autowired
     private lateinit var trainingApplications: ApplyTrainingProgramsService
 

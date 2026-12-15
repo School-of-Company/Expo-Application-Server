@@ -3,7 +3,6 @@ package team.startup.application.domain.application.service.impl
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.beans.factory.annotation.Value
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.kafka.core.KafkaTemplate
@@ -24,7 +23,6 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 @Configuration
-@ConditionalOnProperty(name = ["application.promotion-offers.enabled"], havingValue = "true")
 class PromotionOfferKafkaConfig {
     @Bean
     fun promotionOfferTaskScheduler(): ThreadPoolTaskScheduler = ThreadPoolTaskScheduler().apply { setThreadNamePrefix("promotion-offer-") }
@@ -42,7 +40,6 @@ class PromotionOfferKafkaConfig {
 // each local state change takes the same participant → schedule/group/program (or Expo) locks as other writers.
 @Component
 @EnableScheduling
-@ConditionalOnProperty(name = ["application.promotion-offers.enabled"], havingValue = "true")
 class PromotionOfferScheduler(
     private val offers: PromotionOfferRepository,
     private val shared: PromotionOffers,

@@ -226,13 +226,6 @@ class OwnerApplicationsReuseHttpTests {
 
         @DynamicPropertySource @JvmStatic
         fun properties(registry: DynamicPropertyRegistry) {
-            for (key in listOf(
-                "application.program-sessions.enabled",
-                "application.attendance.enabled",
-                "application.field-visits.enabled",
-            )) {
-                registry.add(key) { true }
-            }
             for (key in listOf("application.registration.expo-url", "application.registration.user-url", "application.attendance.url")) {
                 registry.add(key) { "http://127.0.0.1:${server.address.port}" }
             }

@@ -196,6 +196,7 @@ Application이 실제로 적용하는 값을 정의 스냅샷에 명시하고, 0
 
 ### 플래그·배포·롤백
 
+- (이후 변경) 이 플래그는 없앴다. 신규 대기는 회차별 `waitingCapacity`와 박람회별 `PRE_REGISTRATION`이 정한다. 아래는 당시 설계 기록이다.
 - 플래그 이름은 의미대로 `APPLICATION_PREREGISTER_WAITLIST_INTAKE_ENABLED`(기본 false).
   **신규 대기 접수만** 제어합니다. OFF여도 기존 WAITING의 승급·조회·취소는 계속 동작합니다.
   "대기 기능 전체 중지" 스위치는 두지 않으며, 남은 대기를 끝내려면 운영자가 일행 단위로

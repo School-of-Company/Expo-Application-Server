@@ -4,7 +4,6 @@ import com.fasterxml.jackson.annotation.JsonInclude
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.beans.factory.annotation.Value
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.jdbc.core.JdbcTemplate
@@ -37,7 +36,6 @@ data class ApplicationNotificationEvent(
 )
 
 @Configuration
-@ConditionalOnProperty(name = ["application.notifications.enabled"], havingValue = "true")
 class ApplicationNotificationKafkaConfig {
     @Bean
     fun applicationNotificationScheduler(): ThreadPoolTaskScheduler =
@@ -59,7 +57,6 @@ class ApplicationNotificationKafkaConfig {
  */
 @Component
 @EnableScheduling
-@ConditionalOnProperty(name = ["application.notifications.enabled"], havingValue = "true")
 class ApplicationNotificationPublisher(
     private val repository: ApplicationNotificationRepository,
     private val resolver: ApplicationNotificationResolver,

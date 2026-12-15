@@ -23,7 +23,6 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Import
 import org.springframework.context.annotation.Primary
-import org.springframework.core.env.MapPropertySource
 import org.springframework.http.MediaType
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.SingleConnectionDataSource
@@ -116,7 +115,7 @@ class ProgramPromotionTests {
 
     @Test
     fun `fixed activation cutoff excludes historical backlog and survives publisher restart`() {
-        assertThrows(IllegalArgumentException::class.java) { ProgramPromotionPolicy(true, "") }
+        assertThrows(IllegalArgumentException::class.java) { ProgramPromotionPolicy("") }
         val old = application()
         val current = application()
         jdbc.update(
@@ -137,7 +136,7 @@ class ProgramPromotionTests {
             repository,
             kafkaTemplateOf(producer),
             mapper,
-            ProgramPromotionPolicy(true, CUTOFF.toString()),
+            ProgramPromotionPolicy(CUTOFF.toString()),
         ).publishDue()
         assertEquals(current.eventId.toString(), producer.history().single().key())
         assertNull(
@@ -249,12 +248,6 @@ class ProgramPromotionTests {
         val producer = MockProducer<String, String>(false, null, StringSerializer(), StringSerializer())
         val heartbeat = Heartbeat()
         AnnotationConfigApplicationContext().use { context ->
-            context.environment.propertySources.addFirst(
-                MapPropertySource(
-                    "scheduler-test",
-                    mapOf("application.promotions.enabled" to "true"),
-                ),
-            )
             context.register(SchedulerConfiguration::class.java)
             context.registerBean(
                 "taskScheduler",
@@ -569,7 +562,7 @@ class ProgramPromotionTests {
 
     companion object {
         private val CUTOFF = Instant.parse("2020-01-01T00:00:00Z")
-        private val POLICY = ProgramPromotionPolicy(false, CUTOFF.toString())
+        private val POLICY = ProgramPromotionPolicy(CUTOFF.toString())
         private val EXPO = UUID.fromString("cf22c389-eeb4-462f-9c9a-b216bc046f10")
 
         @Container @ServiceConnection @JvmStatic

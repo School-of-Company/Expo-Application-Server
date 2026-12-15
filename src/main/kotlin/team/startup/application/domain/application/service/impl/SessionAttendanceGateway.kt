@@ -1,7 +1,6 @@
 package team.startup.application.domain.application.service.impl
 
 import org.springframework.beans.factory.annotation.Value
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.stereotype.Component
 import team.startup.application.domain.application.repository.SessionAttendanceMessage
 import java.io.IOException
@@ -12,7 +11,6 @@ import java.net.http.HttpResponse
 import java.time.Duration
 
 @Component
-@ConditionalOnProperty(name = ["application.attendance.enabled"], havingValue = "true")
 class SessionAttendanceGateway(
     @Value("\${application.attendance.url:}") private val url: String,
     @Value("\${application.attendance.internal-token:}") private val token: String,

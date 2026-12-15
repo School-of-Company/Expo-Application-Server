@@ -119,7 +119,7 @@ and merged Attendance #93 status/revision behavior are prerequisites.
 Order User -> Attendance -> Application and verify all supplier instances, not
 only merged source. #93 cannot be assumed deployed from its merge.
 
-Set `APPLICATION_ATTENDANCE_ENABLED=true`, Attendance URL/token matching its
+Set Attendance URL/token (always required at startup; the enable flag was removed) matching its
 receiver, Expo/User URLs and receiver internal tokens. Verify anonymous Gateway
 and Client owner routing, CSRF/cookie handling, real QR entry and program scans,
 provider failures, recovery and reapplication ordering before public rollout.

@@ -30,7 +30,7 @@ class PreregisterSessionCapacityServiceTests {
     private val ledger = mock(PreregisterSessionLedger::class.java)
     private val reservations = mock(PreregisterReservationRepository::class.java)
     private val gateway = mock(RegistrationGateway::class.java)
-    private val service = GetPreregisterSessionCapacityServiceImpl(repository, ledger, reservations, gateway, true)
+    private val service = GetPreregisterSessionCapacityServiceImpl(repository, ledger, reservations, gateway)
     private val expoId = UUID.randomUUID()
     private val query = PreregisterSessionCapacityQuery(expoId, 1, "owner")
     private val definition =
