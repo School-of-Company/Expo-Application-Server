@@ -2,6 +2,8 @@ package team.startup.application.domain.application.repository
 
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Repository
+import tools.jackson.core.type.TypeReference
+import tools.jackson.databind.ObjectMapper
 import java.sql.Timestamp
 import java.time.Instant
 import java.util.UUID
@@ -14,6 +16,7 @@ interface ExpoProjectionStore {
 @Repository
 class ExpoProjectionRepository(
     private val jdbc: JdbcTemplate,
+    private val mapper: ObjectMapper,
 ) : ExpoProjectionStore {
     data class Expo(
         val title: String,
@@ -22,6 +25,8 @@ class ExpoProjectionRepository(
         val participantPhoneVerificationRequired: Boolean,
         val participantPhoneVerificationRevision: Long,
         val deleting: Boolean,
+        // #287 key→effectiveEnabled. null이면 기능 확인은 동기 조회로 넘어간다.
+        val features: Map<String, Boolean>? = null,
     )
 
     data class Session(
@@ -44,12 +49,13 @@ class ExpoProjectionRepository(
         val updated =
             jdbc.update(
                 "INSERT INTO tb_expo_projection (expo_id, version, event_id, deleted, title, started_day, finished_day, " +
-                    "phone_verification_required, phone_verification_revision, deleting, applied_at) " +
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) " +
+                    "phone_verification_required, phone_verification_revision, deleting, features, applied_at) " +
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, CURRENT_TIMESTAMP) " +
                     "ON CONFLICT (expo_id) DO UPDATE SET version = EXCLUDED.version, event_id = EXCLUDED.event_id, " +
                     "deleted = EXCLUDED.deleted, title = EXCLUDED.title, started_day = EXCLUDED.started_day, " +
                     "finished_day = EXCLUDED.finished_day, phone_verification_required = EXCLUDED.phone_verification_required, " +
                     "phone_verification_revision = EXCLUDED.phone_verification_revision, deleting = EXCLUDED.deleting, " +
+                    "features = EXCLUDED.features, " +
                     "applied_at = EXCLUDED.applied_at WHERE tb_expo_projection.version < EXCLUDED.version",
                 change.expoId,
                 change.version,
@@ -61,6 +67,7 @@ class ExpoProjectionRepository(
                 expo?.participantPhoneVerificationRequired,
                 expo?.participantPhoneVerificationRevision,
                 expo?.deleting,
+                expo?.features?.let(mapper::writeValueAsString),
             )
         if (updated == 0) return false
         jdbc.update("DELETE FROM tb_expo_projection_session WHERE expo_id = ?", change.expoId)
@@ -79,9 +86,19 @@ class ExpoProjectionRepository(
     override fun expo(expoId: UUID): Expo? =
         jdbc
             .query(
-                "SELECT title, started_day, finished_day, phone_verification_required, phone_verification_revision, deleting " +
+                "SELECT title, started_day, finished_day, phone_verification_required, phone_verification_revision, deleting, features " +
                     "FROM tb_expo_projection WHERE expo_id = ? AND NOT deleted AND NOT deleting",
-                { rs, _ -> Expo(rs.getString(1), rs.getString(2), rs.getString(3), rs.getBoolean(4), rs.getLong(5), rs.getBoolean(6)) },
+                { rs, _ ->
+                    Expo(
+                        rs.getString(1),
+                        rs.getString(2),
+                        rs.getString(3),
+                        rs.getBoolean(4),
+                        rs.getLong(5),
+                        rs.getBoolean(6),
+                        rs.getString(7)?.let { json -> mapper.readValue(json, BOOLEAN_MAP) },
+                    )
+                },
                 expoId,
             ).singleOrNull()
 
@@ -98,4 +115,8 @@ class ExpoProjectionRepository(
                 expoId,
                 sessionId,
             ).singleOrNull()
+
+    companion object {
+        private val BOOLEAN_MAP = object : TypeReference<Map<String, Boolean>>() {}
+    }
 }
