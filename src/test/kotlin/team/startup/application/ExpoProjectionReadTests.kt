@@ -6,12 +6,15 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.springframework.http.HttpStatus
+import org.springframework.web.server.ResponseStatusException
 import team.startup.application.domain.application.repository.ExpoProjectionRepository
 import team.startup.application.domain.application.repository.ExpoProjectionStore
 import team.startup.application.domain.application.service.impl.AdminGroupMessageGateway
 import team.startup.application.domain.application.service.impl.ExpoChangedConsumer
 import team.startup.application.domain.application.service.impl.ExpoPeriod
 import team.startup.application.domain.application.service.impl.ExpoProjection
+import team.startup.application.domain.application.service.impl.FeatureDisabledException
 import team.startup.application.domain.application.service.impl.OwnerCancellationDeadlineGateway
 import team.startup.application.domain.application.service.impl.RegistrationGateway
 import tools.jackson.module.kotlin.jacksonObjectMapper
@@ -21,7 +24,7 @@ import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 
 // KAFKA_EXPO_PROJECTION_ENABLED 꺼짐(projection 없음)·켜짐 적중·MISS 동기 대체를 Expo 모의 서버 호출로 확인한다.
-// 신청 기간·취소 기한은 켜져 있어도 항상 Expo를 동기 조회하고, 프로젝션은 관리자 그룹 발송의 박람회 제목에만 쓴다.
+// 신청 기간·취소 기한은 켜져 있어도 항상 Expo를 동기 조회하고, 프로젝션은 박람회 제목과 기능 확인(#287)에만 쓴다.
 class ExpoProjectionReadTests {
     private lateinit var server: HttpServer
     private val paths = CopyOnWriteArrayList<String>()
@@ -61,7 +64,7 @@ class ExpoProjectionReadTests {
 
     private val url get() = "http://127.0.0.1:${server.address.port}"
 
-    private fun registration() =
+    private fun registration(projection: ExpoProjection? = null) =
         RegistrationGateway(
             mapper = mapper,
             expoUrl = url,
@@ -70,6 +73,7 @@ class ExpoProjectionReadTests {
             expoInternalToken = "expo-token",
             formInternalToken = "",
             userInternalToken = "",
+            projection = projection,
         )
 
     private fun groupMessage(projection: ExpoProjection?) =
@@ -106,6 +110,48 @@ class ExpoProjectionReadTests {
         assertEquals(remotePeriod, registration().expoPeriod(EXPO.toString()))
         assertEquals(Instant.parse("2026-10-12T01:00:00Z"), deadlines().preregister(EXPO, 7))
         assertEquals(listOf("/internal/expo/$EXPO", "/internal/expo/$EXPO/preregister-sessions/7"), paths)
+    }
+
+    @Test
+    fun `feature check reads the projection without calling Expo`() {
+        store.expos[EXPO] = LOCAL.copy(features = mapOf("PRE_REGISTRATION" to true, "COMPANION_REGISTRATION" to false))
+        val gateway = registration(ExpoProjection(store))
+
+        gateway.requireFeatures(EXPO.toString(), "PRE_REGISTRATION")
+        val off = assertThrows(FeatureDisabledException::class.java) { gateway.requireFeatures(EXPO.toString(), "COMPANION_REGISTRATION") }
+        assertEquals(HttpStatus.CONFLICT, off.statusCode)
+        assertEquals(emptyList<String>(), paths)
+    }
+
+    @Test
+    fun `feature check falls back to Expo when the projection has no row, no features or no key`() {
+        val gateway = registration(ExpoProjection(store))
+
+        // The mock Expo response has no features, so the synchronous path answers 503.
+        fun unavailable() =
+            assertEquals(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                assertThrows(
+                    ResponseStatusException::class.java,
+                ) { gateway.requireFeatures(EXPO.toString(), "PRE_REGISTRATION") }.statusCode,
+            )
+
+        unavailable()
+        store.expos[EXPO] = LOCAL
+        unavailable()
+        store.expos[EXPO] = LOCAL.copy(features = mapOf("FIELD_REGISTRATION" to true))
+        unavailable()
+        assertEquals(List(3) { "/internal/expo/$EXPO" }, paths)
+    }
+
+    @Test
+    fun `parser keeps effectiveEnabled per feature key and drops a malformed feature list`() {
+        val features = """"features":[{"key":"PRE_REGISTRATION","configuredEnabled":true,"effectiveEnabled":false}],"""
+        val withFeatures = event().replace("\"futureField\":1", features + "\"futureField\":1")
+        assertEquals(mapOf("PRE_REGISTRATION" to false), ExpoChangedConsumer.parse(mapper, EXPO.toString(), withFeatures).expo?.features)
+
+        val malformed = withFeatures.replace("\"effectiveEnabled\":false", "\"effectiveEnabled\":\"no\"")
+        assertEquals(null, ExpoChangedConsumer.parse(mapper, EXPO.toString(), malformed).expo?.features)
     }
 
     @Test
