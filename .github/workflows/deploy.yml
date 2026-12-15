@@ -40,7 +40,11 @@ jobs:
         # 서버에서 실행할 때는 이 값이 쓰이지 않는다.
         env:
           SPRING_PROFILES_ACTIVE: local
-        run: ./gradlew build --no-daemon
+        # 테스트 전체를 JVM 하나로 돌리면 힙이 부족하다(2026-12-15 Java heap space). CI 와 같이 두 번으로 나눈다.
+        run: |
+          ./gradlew test -PciTestShard=1 --no-daemon
+          ./gradlew test -PciTestShard=2 --no-daemon
+          ./gradlew build -x test --no-daemon
 
       - name: Stop test services
         if: always()
