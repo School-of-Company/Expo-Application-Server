@@ -68,8 +68,7 @@ User projection 응답이 유실돼도 같은 ID/방문일/세대/operationId로
   Application 구현만으로 관리자 엑셀 변경을 완료했다고 보지 않는다.
 
 문자 알림 V41 → 방문일 원장 V42 → 취소 복구 V43 → User/Attendance 새 계약 → #310 소비 및 #311 등록/자격 연결 → Report 원천
-소비와 실제 통합 검증 순서다. `application.field-visits.enabled`는 기본 false다.
-실제 공급자/스캔/재등록 검증 전 활성화하지 않는다. Attendance delivery도 활성화돼야 한다.
+소비와 실제 통합 검증 순서다. 현장 방문 env 스위치(`application.field-visits.enabled`)는 없앴다. 현장 방문은 언제나 켜져 있고 박람회별 `FIELD_REGISTRATION`이 정한다.
 404/501/연결 실패는 503으로 닫는다. 대상별 내부 토큰만 사용한다.
 
 `tb_field_visit_event`의 CANCELLED는 이후 Application#308/Notification#110에서 소비할

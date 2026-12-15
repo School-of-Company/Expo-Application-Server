@@ -64,7 +64,7 @@ class ApplicationNotificationTests {
 
     @Autowired private lateinit var managed: ApplicationNotifications
 
-    private val notifications get() = ApplicationNotifications(repository, true, emptyList())
+    private val notifications get() = ApplicationNotifications(repository, emptyList())
 
     private val contacts = mutableMapOf<Long, NoticeContact>()
     private val source =
@@ -487,11 +487,10 @@ class ApplicationNotificationTests {
     }
 
     @Test
-    fun `nothing is recorded when disabled or for an expo outside the allowed list`() {
+    fun `nothing is recorded for an expo outside the allowed list`() {
         val id = application()
         transactions.executeWithoutResult {
-            ApplicationNotifications(repository, false, emptyList()).programAdmitted(EXPO, id, "CONFIRMED")
-            ApplicationNotifications(repository, true, listOf(UUID.randomUUID().toString())).programAdmitted(EXPO, id, "CONFIRMED")
+            ApplicationNotifications(repository, listOf(UUID.randomUUID().toString())).programAdmitted(EXPO, id, "CONFIRMED")
         }
         assertEquals(0L, count())
     }

@@ -1,6 +1,5 @@
 package team.startup.application.domain.application.service.impl
 
-import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import org.springframework.transaction.PlatformTransactionManager
@@ -17,7 +16,6 @@ import team.startup.application.domain.application.service.GetParticipantQrServi
 class GetParticipantQrServiceImpl(
     private val gateway: RegistrationGateway,
     private val repository: ManagedParticipantRepository,
-    @Value("\${application.attendance.enabled:false}") private val attendanceEnabled: Boolean,
     transactionManager: PlatformTransactionManager,
 ) : GetParticipantQrService {
     private val reads = TransactionTemplate(transactionManager).apply { isReadOnly = true }
@@ -31,13 +29,12 @@ class GetParticipantQrServiceImpl(
         val available = {
             requireNotNull(
                 reads.execute {
-                    repository.qrAvailable(command.owner.expoId, command.participantId, representative, participant.fieldRegistered)
+                    repository.qrAvailable(command.owner.expoId, command.participantId, representative)
                 },
             )
         }
         if (!available()) throw ResponseStatusException(HttpStatus.NOT_FOUND)
-        if (!attendanceEnabled) throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE)
-        // QR 입장을 끈 박람회는 QR을 내주지 않는다. 배포 스위치(env)가 먼저다.
+        // QR 입장을 끈 박람회는 QR을 내주지 않는다.
         gateway.requireFeatures(command.owner.expoId.toString(), ExpoFeature.QR_ADMISSION)
         val response = gateway.participantQr(command.owner.expoId, command.participantId, representative)
         if (!available()) {

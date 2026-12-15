@@ -352,7 +352,6 @@ class StudentGuardianEligibilityHttpTests {
 
         @DynamicPropertySource @JvmStatic
         fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("application.program-sessions.enabled") { true }
             registry.add("application.program-sessions.reconcile-delay") { 3600000 }
             listOf("expo", "form", "user").forEach { target ->
                 registry.add("application.registration.$target-internal-token") { "test-token" }

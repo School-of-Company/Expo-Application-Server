@@ -24,8 +24,6 @@ class RegistrationWorkflow(
     private val preregistration: PreregisterRegistrationWorkflow,
     private val attendance: SessionAttendanceOutbox,
     private val reservations: PreregisterReservationRepository,
-    @org.springframework.beans.factory.annotation.Value("\${application.field-visits.enabled:false}") private val fieldVisitsEnabled:
-        Boolean = false,
     private val clock: Clock = Clock.systemUTC(),
 ) {
     private val occupations = CompanionAnswers.occupations
@@ -53,7 +51,8 @@ class RegistrationWorkflow(
         participantType: String,
         applicationType: String,
     ): PreregisterRegistrationReceipt? {
-        if (participantType == "STANDARD" && applicationType == "FIELD" && fieldVisitsEnabled) {
+        // 일반 현장등록 구 경로는 늘 409라 아래 STANDARD+FIELD 처리(#261 분기·현장 알림·인원 집계)는 경로를 지울 때까지 실행되지 않는다(#431).
+        if (participantType == "STANDARD" && applicationType == "FIELD") {
             throw ResponseStatusException(HttpStatus.CONFLICT, "FIELD_VISIT_SELECTION_REQUIRED")
         }
         var request = command.request

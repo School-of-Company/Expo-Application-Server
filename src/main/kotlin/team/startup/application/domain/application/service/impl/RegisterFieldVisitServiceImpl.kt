@@ -1,6 +1,5 @@
 package team.startup.application.domain.application.service.impl
 
-import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import org.springframework.transaction.support.TransactionTemplate
@@ -24,8 +23,6 @@ class RegisterFieldVisitServiceImpl(
     private val visits: FieldVisitRegistrationRepository,
     private val requests: FieldVisitRequestRepository,
     private val transactions: TransactionTemplate,
-    @Value("\${application.registration.enabled:false}") private val enabled: Boolean,
-    @Value("\${application.field-visits.enabled:false}") private val fieldVisitsEnabled: Boolean = false,
     private val ledger: team.startup.application.domain.application.repository.PreregisterSessionRepository? = null,
     private val programs: team.startup.application.domain.application.repository.ProgramSessionApplicationRepository? = null,
     private val clock: Clock = Clock.systemUTC(),
@@ -34,7 +31,6 @@ class RegisterFieldVisitServiceImpl(
             .jacksonObjectMapper(),
 ) : RegisterFieldVisitService {
     override fun execute(command: FieldVisitCommand): FieldVisitReceipt {
-        if (!enabled || !fieldVisitsEnabled) throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE)
         val request = command.request
         if (!request.personalInformationStatus) throw RegistrationRequestRejectedException("개인정보 수집에 동의해야 합니다.", "CONSENT_REQUIRED")
         if (command.requestId.isBlank() || command.requestId.length > PREREGISTER_IDEMPOTENCY_KEY_MAX_LENGTH ||

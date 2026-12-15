@@ -1,6 +1,5 @@
 package team.startup.application.domain.application.service.impl
 
-import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import org.springframework.transaction.PlatformTransactionManager
@@ -37,7 +36,6 @@ class GetOwnerApplicationsServiceImpl(
     private val companions: PreregisterCompanionPolicy,
     private val managed: ManagedParticipantRepository,
     transactionManager: PlatformTransactionManager,
-    @Value("\${application.attendance.enabled:false}") private val attendanceEnabled: Boolean,
     private val fieldCancellation: FieldVisitCancellation,
 ) : GetOwnerApplicationsService {
     private val reads = TransactionTemplate(transactionManager).apply { isReadOnly = true }
@@ -62,13 +60,6 @@ class GetOwnerApplicationsServiceImpl(
                 visits.isEmpty() || visits.any { it.status == "ACTIVE" } ||
                     applications.any { it.participantId == participant.participantId && it.applied }
             }
-        if (!attendanceEnabled) {
-            return OwnerApplicationsResponse(
-                participants,
-                withCompanions(command, party, applications),
-                fieldRegistrations = fields,
-            )
-        }
         // QR 조회와 같은 판정이다. 조회 시점 값이라 QR 조회가 다시 확인한다
         val qrParticipantIds =
             party.representativeId
@@ -76,7 +67,7 @@ class GetOwnerApplicationsServiceImpl(
                     requireNotNull(
                         reads.execute {
                             participants
-                                .filter { managed.qrAvailable(command.expoId, it.participantId, representative, it.fieldRegistered) }
+                                .filter { managed.qrAvailable(command.expoId, it.participantId, representative) }
                                 .map { it.participantId }
                         },
                     )

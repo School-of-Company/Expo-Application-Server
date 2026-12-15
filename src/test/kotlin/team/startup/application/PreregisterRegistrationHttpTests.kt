@@ -53,8 +53,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 @SpringBootTest(
     properties = [
-        "eureka.client.enabled=false", "application.registration.enabled=true", "application.attendance.enabled=true",
-        "application.registration.recovery-delay-ms=3600000", "application.attendance.poll-delay-ms=3600000",
+        "eureka.client.enabled=false", "application.registration.recovery-delay-ms=3600000", "application.attendance.poll-delay-ms=3600000",
     ],
 )
 @AutoConfigureMockMvc
@@ -501,7 +500,7 @@ class PreregisterRegistrationHttpTests {
                     "trainingId" to "training-1",
                 ),
             )
-        for (path in listOf("/application/field/standard/$EXPO", "/application/field/$EXPO")) {
+        for (path in listOf("/application/field/$EXPO")) {
             assertEquals(
                 400,
                 mvc
@@ -855,8 +854,8 @@ class PreregisterRegistrationHttpTests {
         val available = capacity()
         assertEquals(20, available.get("remaining").intValue())
         assertEquals(5, available.get("maxApplicants").intValue())
-        // Waiting intake is disabled in this class: Expo's waiting capacity is reported but never offered.
-        assertEquals(99, available.get("appliedWaitingCapacity").intValue())
+        // Sessions in this class have no waiting capacity, so no waiting is offered.
+        assertEquals(0, available.get("appliedWaitingCapacity").intValue())
         assertEquals(0, available.get("maxWaitingApplicants").intValue())
         assertEquals(0, count("tb_preregister_session_state"))
         capacity.set(2)
@@ -1476,7 +1475,7 @@ class PreregisterRegistrationHttpTests {
                             path.contains("/preregister-sessions/") -> {
                                 val id = path.substringAfterLast('/').toLong()
                                 200 to
-                                    """{"id":$id,"expoId":"$EXPO","title":"Morning","startedAt":"2030-01-01T00:00:00Z","endedAt":"2030-01-01T01:00:00Z","place":"Place","capacity":${capacity.get()},"waitingCapacity":99,"closed":false,"revision":1,"cancelEndedAt":"2030-01-01T00:00:00Z"}"""
+                                    """{"id":$id,"expoId":"$EXPO","title":"Morning","startedAt":"2030-01-01T00:00:00Z","endedAt":"2030-01-01T01:00:00Z","place":"Place","capacity":${capacity.get()},"waitingCapacity":0,"closed":false,"revision":1,"cancelEndedAt":"2030-01-01T00:00:00Z"}"""
                                         .let { text ->
                                             targetCapacities.get()?.let { (t, n) ->
                                                 text.dropLast(1) + ""","teacherCapacity":$t,"nonTeacherCapacity":$n}"""

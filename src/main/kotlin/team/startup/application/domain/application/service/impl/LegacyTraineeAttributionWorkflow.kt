@@ -25,7 +25,6 @@ class LegacyTraineeAttributionWorkflow(
     private val trainings: TrainingProgramApplicationRepository,
     private val transactions: TransactionTemplate,
     @Value("\${application.legacy-trainee-attribution.enabled:false}") private val enabled: Boolean,
-    @Value("\${application.program-sessions.enabled:false}") private val programSessionsEnabled: Boolean,
 ) {
     fun change(
         command: ChangeLegacyTraineeAttributionCommand,
@@ -36,7 +35,7 @@ class LegacyTraineeAttributionWorkflow(
             throw ResponseStatusException(HttpStatus.BAD_REQUEST, "연수자·참가자 ID와 확인 근거(1~500자)가 필요합니다.")
         }
         val access = expo.requireCancelAccess(command.expoId, command.authorization)
-        if (!enabled || !programSessionsEnabled) {
+        if (!enabled) {
             throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "레거시 귀속 변경 연동이 활성화되지 않았습니다.")
         }
         repository.lock(request.traineeId).use {

@@ -229,7 +229,7 @@ class RegistrationLookupRegressionTests {
         }
         server.start()
         val url = "http://127.0.0.1:${server.address.port}"
-        gateway = RegistrationGateway(mapper, url, url, url, "expo", "form", "user", true, url, "attendance", true, true, visits)
+        gateway = RegistrationGateway(mapper, url, url, url, "expo", "form", "user", url, "attendance", visits)
         statements.set(0)
     }
 
@@ -244,8 +244,6 @@ class RegistrationLookupRegressionTests {
                 visits,
                 FieldVisitRequestRepository(jdbc, mapper),
                 transactions,
-                true,
-                true,
                 PreregisterSessionRepository(jdbc, mapper),
             )
         val receipt =
@@ -340,17 +338,13 @@ class RegistrationLookupRegressionTests {
     }
 
     @Test
-    fun `QR 단일 문장은 레거시 취소 표시와 신규 방문 완료 판정을 구분한다`() {
-        val legacy = ManagedParticipantRepository(jdbc, false)
-        assertTrue(legacy.qrAvailable(expo, 1, 1, true))
-        legacy.revokeFieldQr(expo, 1)
-        assertFalse(legacy.qrAvailable(expo, 1, 1, true))
-        val current = ManagedParticipantRepository(jdbc, true)
+    fun `QR 단일 문장은 방문 완료 판정을 따른다`() {
+        val current = ManagedParticipantRepository(jdbc)
         statements.set(0)
-        assertTrue(current.qrAvailable(expo, 1, 1, false))
+        assertTrue(current.qrAvailable(expo, 1, 1))
         assertEquals(1, statements.get())
         writes.update("UPDATE tb_field_visit_registration SET delivery_pending=true WHERE participant_id=1")
-        assertFalse(current.qrAvailable(expo, 1, 1, true))
+        assertFalse(current.qrAvailable(expo, 1, 1))
     }
 
     private fun admission(ledger: ProgramSessionApplicationRepository): ProgramSessionAdmission {
@@ -372,7 +366,7 @@ class RegistrationLookupRegressionTests {
             beans.getBeanProvider(StudentGuardianEligibilityProvider::class.java),
             transactions,
             mock(ApplicationNotifications::class.java),
-            FieldVisitEligibility(visits, true),
+            FieldVisitEligibility(visits),
         )
     }
 
@@ -391,8 +385,7 @@ class RegistrationLookupRegressionTests {
     private fun qr() =
         GetParticipantQrServiceImpl(
             gateway,
-            ManagedParticipantRepository(jdbc, true),
-            true,
+            ManagedParticipantRepository(jdbc),
             requireNotNull(transactions.transactionManager),
         )
 

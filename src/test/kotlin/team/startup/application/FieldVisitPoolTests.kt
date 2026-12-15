@@ -226,8 +226,6 @@ class FieldVisitPoolTests {
                         "token",
                         attendanceUrl = url,
                         attendanceToken = "token",
-                        registrationEnabled = true,
-                        fieldVisitsEnabled = true,
                         fieldVisits = visits,
                     )
                 val workflow =
@@ -236,8 +234,6 @@ class FieldVisitPoolTests {
                         visits,
                         FieldVisitRequestRepository(jdbc, mapper),
                         TransactionTemplate(DataSourceTransactionManager(ds)),
-                        true,
-                        true,
                         PreregisterSessionRepository(jdbc, mapper),
                         ProgramSessionApplicationRepository(jdbc, mapper, LegacyTraineeAttributionRepository(jdbc, mapper, ds), gateway),
                     )

@@ -40,8 +40,6 @@ import java.util.concurrent.TimeUnit
     properties = [
         "eureka.client.enabled=false",
         "application.internal-token=test-token",
-        "application.attendance.enabled=true",
-        "application.program-sessions.enabled=true",
         "application.owner.cancellation-recovery-delay-ms=3600000",
         "application.attendance.poll-delay-ms=3600000",
     ],
@@ -97,8 +95,9 @@ class AdminOperationsHttpTests {
                     now.plusSeconds(3600),
                     now.plusSeconds(3600),
                 ),
-                startedAt = now.plusSeconds(7200).toString(),
-                endedAt = now.plusSeconds(10800).toString(),
+                // 회차 전날 00:00 KST 전이라 참여 제안 대신 자동 승급한다.
+                startedAt = now.plusSeconds(3 * 86400).toString(),
+                endedAt = now.plusSeconds(3 * 86400 + 3600).toString(),
             )
         jdbc.execute(
             "TRUNCATE tb_program_session_application, tb_program_session_state, tb_standard_program_application, tb_training_program_application, tb_owner_cancellation_delivery, tb_preregister_application, tb_preregister_session_state CASCADE",

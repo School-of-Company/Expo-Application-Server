@@ -30,7 +30,7 @@ import java.util.UUID
 
 @WebMvcTest(
     PreregisterSessionCapacityController::class,
-    properties = ["application.internal-token=test-token", "application.registration.enabled=false"],
+    properties = ["application.internal-token=test-token"],
 )
 @Import(InternalSecurityConfig::class, InternalTokenVerifier::class)
 class PreregisterSessionCapacityHttpTests {
