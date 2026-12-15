@@ -43,7 +43,6 @@ import java.util.concurrent.atomic.AtomicReference
 @SpringBootTest(
     properties = [
         "eureka.client.enabled=false",
-        "application.attendance.enabled=true",
         "application.attendance.poll-delay-ms=3600000",
     ],
 )

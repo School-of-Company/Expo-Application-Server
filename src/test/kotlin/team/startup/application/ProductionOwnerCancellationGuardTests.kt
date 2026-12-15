@@ -28,10 +28,8 @@ import team.startup.application.domain.application.presentation.dto.ProgramSessi
 import team.startup.application.domain.application.presentation.dto.ProgramSessionType
 import team.startup.application.domain.application.repository.OwnerApplicationRepository
 import team.startup.application.domain.application.repository.OwnerCancellationDeliveryRepository
-import team.startup.application.domain.application.service.impl.AdminAttendanceGateway
 import team.startup.application.domain.application.service.impl.AdminCancellationParticipantGateway
 import team.startup.application.domain.application.service.impl.AttendanceCancellationAdapter
-import team.startup.application.domain.application.service.impl.AttendanceCancellationStatusGateway
 import team.startup.application.domain.application.service.impl.OwnerCancellationDeadlineGateway
 import team.startup.application.domain.application.service.impl.OwnerCancellationGateway
 import team.startup.application.domain.application.service.impl.ProductionOwnerCancellationGuard
@@ -226,7 +224,6 @@ class ProductionOwnerCancellationGuardTests {
         failure(HttpStatus.CONFLICT) { guard.acquireAdmin(COMMAND, 2, 7) }
         assertEquals(listOf("PUT", "DELETE"), requests.map { it.first })
         assertEquals(0L, jdbc.queryForObject("SELECT count(*) FROM tb_owner_cancellation_delivery", Long::class.java))
-        failure(HttpStatus.SERVICE_UNAVAILABLE) { restarted(attendanceEnabled = false).acquireAdmin(COMMAND, 2, 7) }
     }
 
     @Test
@@ -244,7 +241,6 @@ class ProductionOwnerCancellationGuardTests {
         failure(HttpStatus.CONFLICT) { guard.acquireAdminProgram(command, 2, 7) }
         assertTrue(requests.none { it.second.contains("cancellation-guard") })
         assertEquals(0L, jdbc.queryForObject("SELECT count(*) FROM tb_owner_cancellation_delivery", Long::class.java))
-        failure(HttpStatus.SERVICE_UNAVAILABLE) { restarted(attendanceEnabled = false).acquireAdminProgram(command, 2, 7) }
     }
 
     @Test
@@ -414,13 +410,6 @@ class ProductionOwnerCancellationGuardTests {
     }
 
     @Test
-    fun `disabled durable attendance delivery cannot permit active cancellation`() {
-        failure(HttpStatus.SERVICE_UNAVAILABLE) { restarted(false).acquire(COMMAND, 2, PARTY) }
-        assertEquals(0, requests.size)
-        assertEquals(0L, jdbc.queryForObject("SELECT count(*) FROM tb_owner_cancellation_delivery", Long::class.java))
-    }
-
-    @Test
     fun `standard and training program cancellation abort participant guard after local commit`() {
         for (type in listOf(OwnerApplicationType.STANDARD, OwnerApplicationType.TRAINING)) {
             val command = COMMAND.copy(type = type, applicationId = UUID.randomUUID().toString())
@@ -442,7 +431,7 @@ class ProductionOwnerCancellationGuardTests {
         assertEquals(0, requests.size)
     }
 
-    private fun restarted(attendanceEnabled: Boolean = true): ProductionOwnerCancellationGuard {
+    private fun restarted(): ProductionOwnerCancellationGuard {
         val base = "http://127.0.0.1:${server.address.port}"
         val mapper = jacksonObjectMapper()
         return ProductionOwnerCancellationGuard(
@@ -452,10 +441,9 @@ class ProductionOwnerCancellationGuardTests {
             owners,
             deliveries,
             Clock.fixed(NOW, ZoneOffset.UTC),
-            AttendanceCancellationStatusGateway(mapper, base, "test-token"),
+            attendanceCancellationStatusGateway(mapper, base, "test-token"),
             AdminCancellationParticipantGateway(mapper, base, "test-token"),
-            AdminAttendanceGateway(mapper, base, "test-token"),
-            attendanceEnabled,
+            adminAttendanceGateway(mapper, base, "test-token"),
         )
     }
 

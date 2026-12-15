@@ -36,7 +36,6 @@ import team.startup.application.domain.application.presentation.dto.AdminApplica
 import team.startup.application.domain.application.presentation.dto.AdminApplicationSessionSummary
 import team.startup.application.domain.application.presentation.dto.ProgramSessionType
 import team.startup.application.domain.application.repository.AdminApplicationQueryRepository
-import team.startup.application.domain.application.service.impl.AdminAttendanceGateway
 import team.startup.application.domain.application.service.impl.AdminParticipantGateway
 import tools.jackson.databind.ObjectMapper
 import tools.jackson.databind.node.ObjectNode
@@ -220,6 +219,19 @@ class AdminApplicationHttpTests {
         assertEquals(404, targets("""{"kind":"SELECTED","keys":["RESERVATION:${UUID.randomUUID()}:wait"]}""").status)
         assertEquals(400, targets("""{"kind":"FILTERED","filter":{"programType":"STANDARD"}}""").status)
         assertEquals(400, targets("""{"kind":"SELECTED","keys":["$key","$key"]}""").status)
+        listOf("", "k".repeat(161)).forEach { invalid ->
+            assertEquals(400, targets(mapper.writeValueAsString(mapOf("kind" to "SELECTED", "keys" to listOf(invalid)))).status)
+            val cancellation =
+                mvc
+                    .perform(
+                        post("$path/cancellation")
+                            .header("Authorization", "Bearer original-admin-jwt")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(mapper.writeValueAsString(mapOf("keys" to listOf(invalid)))),
+                    ).andReturn()
+                    .response
+            assertEquals(400, cancellation.status)
+        }
         assertEquals(400, targets("""{"kind":"FILTERED","filter":{"page":1}}""").status)
         assertEquals(400, readLedger("?programType=STANDARD").status)
         assertEquals(400, readLedger("?q=a&q=b").status)
@@ -470,6 +482,7 @@ class AdminApplicationHttpTests {
                     )
                     Flyway
                         .configure()
+                        .configuration(mapOf("flyway.postgresql.transactional.lock" to "false"))
                         .dataSource(source)
                         .schemas(schema)
                         .defaultSchema(schema)
@@ -541,6 +554,7 @@ class AdminApplicationHttpTests {
                     )
                     Flyway
                         .configure()
+                        .configuration(mapOf("flyway.postgresql.transactional.lock" to "false"))
                         .dataSource(source)
                         .schemas(schema)
                         .defaultSchema(schema)
@@ -974,6 +988,7 @@ class AdminApplicationHttpTests {
             waiting(null),
         )
         participantIds = listOf(10L, 11L)
+        batchBody = """[{"participantId":10,"occupation":"TEACHER"},{"participantId":11,"occupation":null}]"""
         userBody =
             """{"items":[""" +
             listOf(10 to "\"TEACHER\"", 11 to "null").joinToString(",") { (id, occupation) ->
@@ -999,6 +1014,7 @@ class AdminApplicationHttpTests {
         expoStatus = 200
         val response = mvc.perform(get(path).header("Authorization", "Bearer original-admin-jwt")).andReturn().response
         assertEquals(200, response.status)
+        assertEquals(listOf("batch:$expoId"), userRequests)
         assertEquals("no-store", response.getHeader("Cache-Control"))
         val body = mapper.readTree(response.contentAsString)
         assertEquals(2, body["confirmedUniqueParticipants"].asInt())
@@ -1033,11 +1049,24 @@ class AdminApplicationHttpTests {
                 .response.status,
         )
         expoRequests.clear()
+        userRequests.clear()
         val internal = mvc.perform(get(internalPath).header("X-Internal-Token", "test-token")).andReturn().response
         assertEquals(200, internal.status)
         assertEquals("no-store", internal.getHeader("Cache-Control"))
         assertEquals(body, mapper.readTree(internal.contentAsString))
         assertTrue(expoRequests.isEmpty())
+        assertEquals(listOf("batch:$expoId"), userRequests)
+        batchBody = """[{"participantId":10,"occupation":"GENERAL"},{"participantId":11,"occupation":null}]"""
+        val updated = mvc.perform(get(internalPath).header("X-Internal-Token", "test-token")).andReturn().response
+        assertEquals(200, updated.status)
+        val updatedOccupations =
+            mapper.readTree(updated.contentAsString)["occupations"].associate { row ->
+                row["occupation"].takeUnless { it.isNull }?.asString() to row["confirmedParticipants"].asInt()
+            }
+        assertEquals(1, updatedOccupations["GENERAL"])
+        assertEquals(0, updatedOccupations["TEACHER"])
+        assertEquals(1, updatedOccupations[null])
+        userRequests.clear()
         val unknown =
             mvc.perform(
                 get("/internal/expos/${UUID.randomUUID()}/preregistrations/summary").header("X-Internal-Token", "test-token"),
@@ -1046,6 +1075,7 @@ class AdminApplicationHttpTests {
         val unknownBody = mapper.readTree(unknown.andReturn().response.contentAsString)
         assertEquals(0, unknownBody["confirmedUniqueParticipants"].asInt())
         assertEquals(0, unknownBody["sessions"].size())
+        assertTrue(userRequests.isEmpty())
         jdbc.update("INSERT INTO tb_preregister_deleted_expo (expo_id) VALUES (?)", expoId)
         assertEquals(
             409,
@@ -1544,7 +1574,7 @@ class AdminApplicationHttpTests {
     fun `출석 조회 미설정과 연결 실패는 서비스 불가이며 중복 회차는 한 번만 요청한다`() {
         val session = AdminApplicationSessionSummary(ProgramSessionType.STANDARD, 7, groupId, 1, 1, emptyMap())
         val missing =
-            assertThrows(ResponseStatusException::class.java) { AdminAttendanceGateway(mapper, "", "").summarize(listOf(session)) }
+            assertThrows(ResponseStatusException::class.java) { adminAttendanceGateway(mapper, "", "").summarize(listOf(session)) }
         assertEquals(503, missing.statusCode.value())
         val stopped = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val url = "http://127.0.0.1:${stopped.address.port}"
@@ -1552,11 +1582,11 @@ class AdminApplicationHttpTests {
         stopped.stop(0)
         val unavailable =
             assertThrows(ResponseStatusException::class.java) {
-                AdminAttendanceGateway(mapper, url, "attendance-token").summarize(listOf(session))
+                adminAttendanceGateway(mapper, url, "attendance-token").summarize(listOf(session))
             }
         assertEquals(503, unavailable.statusCode.value())
         val result =
-            AdminAttendanceGateway(mapper, "http://127.0.0.1:${attendance.address.port}", "attendance-token")
+            adminAttendanceGateway(mapper, "http://127.0.0.1:${attendance.address.port}", "attendance-token")
                 .summarize(listOf(session, session.copy(groupId = UUID.randomUUID())))
         assertEquals(1, result.size)
         assertEquals(1, mapper.readTree(attendanceRequests.single())["programs"].size())
@@ -1988,11 +2018,12 @@ class AdminApplicationHttpTests {
                 createContext("/internal/expo/") { exchange ->
                     assertEquals("expo-token", exchange.requestHeaders.getFirst("X-Internal-Token"))
                     val id = exchange.requestURI.path.split("/")[3]
+                    val permission = if (exchange.requestURI.rawQuery == "permission=STATS_READ") "STATS_READ" else "APPLICATION_READ"
                     val isAccess = exchange.requestURI.path.endsWith("/admin-access")
                     if (isAccess) expoRequests.add(exchange.requestHeaders.getFirst("Authorization"))
                     val body =
                         expoBody ?: if (isAccess) {
-                            """{"expoId":"$id","adminId":1,"permission":"APPLICATION_READ","policyVersion":"GLOBAL_ADMIN_APPLICATION_READ_V1","scope":"GLOBAL_ADMIN"}"""
+                            """{"expoId":"$id","adminId":1,"permission":"$permission","policyVersion":"GLOBAL_ADMIN_APPLICATION_READ_V1","scope":"GLOBAL_ADMIN"}"""
                         } else {
                             """{"expoId":"$id","items":[{"expoId":"$id","programType":"STANDARD","id":99,"title":"Empty session","startedAt":"2026-10-12T09:00","endedAt":"2026-10-12T10:00","groupId":"00000000-0000-0000-0000-000000000099","revision":1,"policy":null}],"page":0,"size":20,"totalElements":1,"definitionVersion":"version-one"}"""
                         }

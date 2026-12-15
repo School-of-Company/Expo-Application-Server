@@ -33,9 +33,34 @@ class FieldVisitRequestRepository(
         expoId: UUID,
         phoneHash: String,
         action: () -> T,
-    ): T =
-        jdbc.withDeliveryLock(75, "$expoId:$phoneHash") { action() }
-            ?: throw ResponseStatusException(HttpStatus.CONFLICT, "FIELD_REQUEST_PENDING")
+    ): T = withEntry(expoId, phoneHash, 5, action) ?: throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE)
+
+    fun <T> tryWithLock(
+        expoId: UUID,
+        phoneHash: String,
+        action: () -> T,
+    ): T? = withEntry(expoId, phoneHash, 0, action)
+
+    private fun <T> withEntry(
+        expoId: UUID,
+        phoneHash: String,
+        waitSeconds: Long,
+        action: () -> T,
+    ): T? {
+        var rejected = false
+        val result =
+            try {
+                jdbc.withDeliveryLock(75, "$expoId:$phoneHash", waitSeconds, {
+                    rejected = true
+                    null
+                }) { action() }
+            } catch (ex: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, null, ex)
+            }
+        if (rejected) return null
+        return result ?: throw ResponseStatusException(HttpStatus.CONFLICT, "FIELD_REQUEST_PENDING")
+    }
 
     fun reserve(
         expoId: UUID,

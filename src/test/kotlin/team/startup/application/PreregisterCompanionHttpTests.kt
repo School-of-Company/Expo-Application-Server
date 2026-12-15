@@ -41,8 +41,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 @SpringBootTest(
     properties = [
-        "eureka.client.enabled=false", "application.registration.enabled=true", "application.attendance.enabled=true",
-        "application.registration.waitlist-intake-enabled=true", "application.registration.recovery-delay-ms=3600000",
+        "eureka.client.enabled=false", "application.registration.recovery-delay-ms=3600000",
         "application.registration.waitlist-promotion-delay-ms=3600000", "application.attendance.poll-delay-ms=3600000",
     ],
 )
@@ -192,6 +191,28 @@ class PreregisterCompanionHttpTests {
             },
         )
         assertEquals(201, add(id, companion("second"), key = "wait-1").status)
+    }
+
+    @Test
+    fun `promoted companion addition reports PROCESSING on User 503 and retries with the same request`() {
+        capacity.set(2)
+        assertEquals(201, register(PHONE, "first").status)
+        val id = representativeItem()["applicationId"].asString()
+        assertEquals(202, add(id, companion("second"), key = "pending").status)
+        capacity.set(3)
+        storedDefinition("capacity", "3")
+        recovery.promote()
+        waitlist.flush()
+        userReject.set(503)
+        val response = add(id, companion("second"), key = "pending")
+        assertEquals(202, response.status, response.contentAsString)
+        assertEquals("PROCESSING", mapper.readTree(response.contentAsString)["status"].asString())
+        assertEquals(0, mapper.readTree(response.contentAsString)["participantIds"].size())
+        val requestId = userRequests.last()["requestId"].asString()
+        userReject.set(0)
+        assertEquals(201, add(id, companion("second"), key = "pending").status)
+        assertEquals(requestId, userRequests.last()["requestId"].asString())
+        assertEquals(3, jdbc.queryForObject("SELECT count(*) FROM tb_preregister_application WHERE status = 'CONFIRMED'", Int::class.java))
     }
 
     @Test
@@ -462,6 +483,35 @@ class PreregisterCompanionHttpTests {
     }
 
     @Test
+    fun `companion or preregistration OFF blocks a new addition but replays the same key and keeps the party`() {
+        capacity.set(4)
+        assertEquals(201, register(PHONE, null).status)
+        val id = representativeItem()["applicationId"].asString()
+        val created = add(id, companion("second"), key = "before-off")
+        assertEquals(201, created.status)
+        val sent = userRequests.size
+        try {
+            for (feature in listOf("COMPANION_REGISTRATION", "PRE_REGISTRATION")) {
+                ExpoFeatureFixtures.off = setOf(feature)
+                val disabled = add(id, companion("third"), key = "after-off-$feature")
+                assertEquals(409, disabled.status)
+                assertEquals("FEATURE_DISABLED", mapper.readTree(disabled.contentAsString)["code"].asString())
+                val replay = add(id, companion("second"), key = "before-off")
+                assertEquals(201, replay.status)
+                assertEquals(mapper.readTree(created.contentAsString), mapper.readTree(replay.contentAsString))
+            }
+        } finally {
+            ExpoFeatureFixtures.off = emptySet()
+        }
+        assertEquals(sent, userRequests.size)
+        assertEquals(
+            0,
+            jdbc.queryForObject("SELECT count(*) FROM tb_preregister_reservation WHERE request_id LIKE 'after-off%'", Int::class.java),
+        )
+        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM tb_preregister_application", Int::class.java))
+    }
+
+    @Test
     fun `User rejection releases held seats and an idempotent retry does not save twice`() {
         capacity.set(4)
         assertEquals(201, register(PHONE, null).status)
@@ -672,8 +722,12 @@ class PreregisterCompanionHttpTests {
                     "personalInformationStatus" to true,
                     "informationJson" to
                         mapper.writeValueAsString(
-                            // Target sessions (#173) need the representative occupation.
-                            mapOf("companions" to companions, "occupation" to occupation) + listOfNotNull(school?.let { "school" to it }),
+                            mapOf("companions" to companions) +
+                                if (target.get() == null) {
+                                    emptyMap()
+                                } else {
+                                    mapOf("occupation" to occupation) + listOfNotNull(school?.let { "school" to it })
+                                },
                         ),
                     "sessionId" to 1,
                 ),
@@ -882,7 +936,8 @@ class PreregisterCompanionHttpTests {
                             }
 
                             path.contains("cancellation-status") -> {
-                                503 to "{}"
+                                // 취소 상태 미제공은 유지하되, 장애 표본이 누적돼 동행자 API까지 차단하지 않도록 한다.
+                                200 to "{}"
                             }
 
                             path.endsWith("/preregister-session") || path.contains("/standard-registrations/") ||
@@ -919,7 +974,7 @@ class PreregisterCompanionHttpTests {
                             else -> {
                                 val today = LocalDate.now(java.time.ZoneId.of("Asia/Seoul")).plusDays(1)
                                 200 to
-                                    """{"startedDay":"$today","finishedDay":"$today","participantPhoneVerificationRequired":false,"participantPhoneVerificationRevision":0}"""
+                                    """{"features":${ExpoFeatureFixtures.json()},"startedDay":"$today","finishedDay":"$today","participantPhoneVerificationRequired":false,"participantPhoneVerificationRevision":0}"""
                             }
                         }
                     val bytes = body.toByteArray()

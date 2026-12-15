@@ -181,7 +181,10 @@ Application이 실제로 적용하는 값을 정의 스냅샷에 명시하고, 0
 
 - 신청·취소·승급·대기 정원 채택·정의 변경 준비·purge는 기존
   `pg_advisory_xact_lock(34, hashtext(expoId))` 배타 잠금으로 직렬화하고, 잔여석 조회는
-  기존 공유 잠금을 사용합니다. 원격 관찰(Expo 정의, Form 기간)은 잠금 밖에서 합니다.
+  공유 잠금 없이 읽기 전용 REPEATABLE READ 스냅샷 하나를 사용합니다. 원격 관찰(Expo 정의, Form 기간)은 잠금 밖에서 합니다.
+- 등록 POST의 배타 잠금 획득에만 `lock_timeout=3s`를 적용하고 획득 직후 이전 값을 복원합니다.
+  등록 POST 진입점만 SQLSTATE `55P03`을 409로 변환합니다. 예약·User 요청 스냅샷은 유지하고
+  멱등 키가 있으면 같은 키로 재시도합니다. 복구 실패 기록·스케줄러·취소·purge는 기존 잠금 정책을 유지합니다.
 - WAITING→RESERVED, WAITING→REJECTED(취소)는 상태 조건부 UPDATE라 재실행해도 중복 승급·
   중복 취소가 없습니다.
 - 대기 취소와 승급 경합: 잠금 안에서 WAITING일 때만 취소. 이미 RESERVED면 409
@@ -193,6 +196,7 @@ Application이 실제로 적용하는 값을 정의 스냅샷에 명시하고, 0
 
 ### 플래그·배포·롤백
 
+- (이후 변경) 이 플래그는 없앴다. 신규 대기는 회차별 `waitingCapacity`와 박람회별 `PRE_REGISTRATION`이 정한다. 아래는 당시 설계 기록이다.
 - 플래그 이름은 의미대로 `APPLICATION_PREREGISTER_WAITLIST_INTAKE_ENABLED`(기본 false).
   **신규 대기 접수만** 제어합니다. OFF여도 기존 WAITING의 승급·조회·취소는 계속 동작합니다.
   "대기 기능 전체 중지" 스위치는 두지 않으며, 남은 대기를 끝내려면 운영자가 일행 단위로

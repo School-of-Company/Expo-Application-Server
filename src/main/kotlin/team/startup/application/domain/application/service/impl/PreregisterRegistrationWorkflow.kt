@@ -1,7 +1,6 @@
 package team.startup.application.domain.application.service.impl
 
 import org.slf4j.LoggerFactory
-import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Component
 import org.springframework.transaction.annotation.Propagation
@@ -11,6 +10,7 @@ import team.startup.application.domain.application.presentation.dto.ApplicationA
 import team.startup.application.domain.application.presentation.dto.ManagedOwnerParticipant
 import team.startup.application.domain.application.presentation.dto.OwnerApplicationParty
 import team.startup.application.domain.application.presentation.dto.PreregisterRegistrationReceipt
+import team.startup.application.domain.application.presentation.dto.PreregisterSessionDefinition
 import team.startup.application.domain.application.presentation.dto.targeted
 import team.startup.application.domain.application.repository.PreregisterReservation
 import team.startup.application.domain.application.repository.PreregisterReservationRepository
@@ -31,8 +31,6 @@ class PreregisterRegistrationWorkflow(
     private val mapper: ObjectMapper,
     private val waitlist: PreregisterWaitlist,
     private val companions: PreregisterCompanionPolicy,
-    @Value("\${application.attendance.enabled:false}") private val attendanceEnabled: Boolean,
-    @Value("\${application.registration.waitlist-intake-enabled:false}") private val waitlistIntake: Boolean,
     private val retryLimit: ReservationRetryLimit,
     private val notifications: ApplicationNotifications,
 ) {
@@ -57,7 +55,7 @@ class PreregisterRegistrationWorkflow(
         val fingerprint = fingerprint(command)
         val saved =
             ledger.transactions.execute {
-                ledger.lock(expoId)
+                ledger.registrationLock(expoId)
                 reservations.find(expoId, command.idempotencyKey, fingerprint)?.also {
                     if (it.command != fingerprint) conflict("같은 신청 키의 내용이 다릅니다.")
                 }
@@ -69,9 +67,10 @@ class PreregisterRegistrationWorkflow(
     private fun deliver(
         expoId: UUID,
         requestId: String,
+        registrationRequest: Boolean = true,
     ): PreregisterRegistrationReceipt {
         try {
-            recover(expoId, requestId)
+            recover(expoId, requestId, registrationRequest)
         } catch (ex: ResponseStatusException) {
             if (ex is WaitlistWithdrawnException) throw ex
             val current = ledger.transactions.execute { reservations.find(expoId, requestId, "") }
@@ -102,12 +101,6 @@ class PreregisterRegistrationWorkflow(
         request: ParticipantRegistration,
         applicants: Int,
     ): PreregisterRegistrationReceipt {
-        if (!attendanceEnabled) {
-            throw ResponseStatusException(
-                HttpStatus.SERVICE_UNAVAILABLE,
-                "참여 서비스 회차 통지를 활성화해야 합니다.",
-            )
-        }
         val expoId = UUID.fromString(request.expoId)
         val sessionId = command.request.sessionId ?: badSessionRequest("사전등록 회차 ID가 필요합니다.")
         val observation = ledger.observe(expoId, sessionId)
@@ -116,7 +109,7 @@ class PreregisterRegistrationWorkflow(
         val reserved =
             requireNotNull(
                 ledger.transactions.execute {
-                    ledger.lock(expoId)
+                    ledger.registrationLock(expoId)
                     reservations.find(expoId, command.idempotencyKey, fingerprint)?.let {
                         if (it.command != fingerprint) conflict("같은 신청 키의 내용이 다릅니다.")
                         return@execute it.requestId
@@ -138,29 +131,32 @@ class PreregisterRegistrationWorkflow(
                     val queued = reservations.waitingApplicants(expoId, sessionId)
                     // New parties never overtake a waiting party, even when confirmed seats are free (#99 P3).
                     val categories = PreregisterSeatCategory.counts(snapshot, mapper)
-                    if (definition.targeted) {
-                        if (categories.first + categories.second != applicants) {
-                            badSessionRequest("대상별 정원 회차는 대표자 직업 답변이 필요합니다. 사전등록 폼의 직업 문항을 확인해 주세요.")
+                    if (definition.targeted && categories.first + categories.second != applicants) {
+                        badSessionRequest("대상별 정원 회차는 대표자 직업 답변이 필요합니다. 사전등록 폼의 직업 문항을 확인해 주세요.", "OCCUPATION_REQUIRED")
+                    }
+                    val waits =
+                        repository.preregisterWaits(definition, applicants, categories, queued) {
+                            waitlist.accepts(definition)
                         }
-                        val (teacher, other) = PreregisterSeatCategory.remaining(definition, repository.seatUsage(expoId, sessionId))
-                        // Target sessions take no waiting party; the whole party fits both categories or nothing is reserved (#173).
-                        if (queued > 0 || teacher < categories.first || other < categories.second ||
-                            definition.capacity.toLong() - repository.occupied(expoId, sessionId) < applicants
-                        ) {
-                            conflict("일행 전원을 수용할 수 없습니다.")
-                        }
-                        reservations.insert(expoId, key, sessionId, fingerprint, snapshot, applicants, categories)
-                    } else if (queued == 0L && definition.capacity.toLong() - repository.occupied(expoId, sessionId) >= applicants) {
-                        reservations.insert(expoId, key, sessionId, fingerprint, snapshot, applicants, categories)
-                    } else if (waitlistIntake && waitlist.accepts(definition) && (definition.waitingCapacity ?: 0) - queued >= applicants) {
+                    if (waits) {
                         reservations.insertWaiting(expoId, key, sessionId, fingerprint, snapshot, applicants, categories)
                     } else {
-                        conflict("일행 전원을 수용할 수 없습니다.")
+                        reservations.insert(expoId, key, sessionId, fingerprint, snapshot, applicants, categories)
                     }
                     key
                 },
             )
         return deliver(expoId, reserved)
+    }
+
+    // #418: 같은 키의 기존 예약 재조회는 OFF여도 잠금 안 replay가 돌려준다. 정책 조회는 Expo 잠금 밖에서 새 작업에만 한다.
+    private fun requireFeaturesUnlessReplay(
+        expoId: UUID,
+        idempotencyKey: String?,
+        fingerprint: String,
+        vararg keys: String,
+    ) {
+        if (reservations.find(expoId, idempotencyKey, fingerprint) == null) gateway.requireFeatures(expoId.toString(), *keys)
     }
 
     /**
@@ -180,6 +176,7 @@ class PreregisterRegistrationWorkflow(
                 ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "신청을 찾을 수 없습니다.")
         val observation = companions.observe(expoId, sessionId)
         val fingerprint = mapper.writeValueAsString(mapOf("companionsOf" to applicationId, "companions" to added))
+        requireFeaturesUnlessReplay(expoId, idempotencyKey, fingerprint, ExpoFeature.PRE_REGISTRATION, ExpoFeature.COMPANION_REGISTRATION)
         val key = idempotencyKey ?: UUID.randomUUID().toString()
         val reserved =
             requireNotNull(
@@ -255,7 +252,7 @@ class PreregisterRegistrationWorkflow(
                     key
                 },
             )
-        recover(expoId, reserved)
+        deliver(expoId, reserved, registrationRequest = false)
         return requireNotNull(
             ledger.transactions.execute {
                 val saved = reservations.find(expoId, reserved, "") ?: return@execute CompanionAddition("CONFIRMED", emptyList(), null)
@@ -295,9 +292,6 @@ class PreregisterRegistrationWorkflow(
         participantIds: List<Long>,
         idempotencyKey: String?,
     ): PreregisterRegistrationReceipt {
-        if (!attendanceEnabled) {
-            throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "참여 서비스 회차 통지를 활성화해야 합니다.")
-        }
         val representativeId = party.representativeId ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "신청한 일행이 없습니다.")
         val attendees =
             participantIds.map { id ->
@@ -312,6 +306,7 @@ class PreregisterRegistrationWorkflow(
                     "participantIds" to participantIds.sorted(),
                 ),
             )
+        requireFeaturesUnlessReplay(expoId, idempotencyKey, fingerprint, ExpoFeature.PRE_REGISTRATION)
         val key = idempotencyKey ?: UUID.randomUUID().toString()
         val reserved =
             requireNotNull(
@@ -359,25 +354,12 @@ class PreregisterRegistrationWorkflow(
                         }
                     val applicants = participantIds.size
                     val queued = reservations.waitingApplicants(expoId, sessionId)
-                    val free = definition.capacity.toLong() - repository.occupied(expoId, sessionId)
+                    if (definition.targeted && categories.first + categories.second != applicants) {
+                        badSessionRequest("대상별 정원 회차는 참석자 직업이 필요합니다.", "OCCUPATION_REQUIRED")
+                    }
                     val waits =
-                        if (definition.targeted) {
-                            if (categories.first + categories.second != applicants) {
-                                badSessionRequest("대상별 정원 회차는 참석자 직업이 필요합니다.")
-                            }
-                            val (teacher, other) = PreregisterSeatCategory.remaining(definition, repository.seatUsage(expoId, sessionId))
-                            if (queued > 0 || teacher < categories.first || other < categories.second || free < applicants) {
-                                conflict("일행 전원을 수용할 수 없습니다.")
-                            }
-                            false
-                        } else if (queued == 0L && free >= applicants) {
-                            false
-                        } else if (waitlistIntake && waitlist.accepts(definition) &&
-                            (definition.waitingCapacity ?: 0) - queued >= applicants
-                        ) {
-                            true
-                        } else {
-                            conflict("일행 전원을 수용할 수 없습니다.")
+                        repository.preregisterWaits(definition, applicants, categories, queued) {
+                            waitlist.accepts(definition)
                         }
                     reservations.insertSessionAddition(
                         expoId,
@@ -465,17 +447,12 @@ class PreregisterRegistrationWorkflow(
     fun recover(
         expoId: UUID,
         requestId: String,
+        registrationRequest: Boolean = false,
     ) {
-        if (!attendanceEnabled) {
-            throw ResponseStatusException(
-                HttpStatus.SERVICE_UNAVAILABLE,
-                "참여 서비스 회차 통지를 활성화해야 합니다.",
-            )
-        }
         val reservation =
             requireNotNull(
                 ledger.transactions.execute {
-                    repository.lock(expoId)
+                    if (registrationRequest) repository.registrationLock(expoId) else repository.lock(expoId)
                     val saved =
                         reservations.find(expoId, requestId, "") ?: throw ResponseStatusException(
                             if (repository.expoDeleted(expoId)) HttpStatus.CONFLICT else HttpStatus.NOT_FOUND,
@@ -562,7 +539,7 @@ class PreregisterRegistrationWorkflow(
         val failure =
             ledger.transactions.execute {
                 // Serialize completion, cancellation and purge after the HTTP call.
-                repository.lock(expoId)
+                if (registrationRequest) repository.registrationLock(expoId) else repository.lock(expoId)
                 val reserved =
                     reservations.find(expoId, requestId, "") ?: return@execute ResponseStatusException(
                         if (repository.expoDeleted(expoId)) HttpStatus.CONFLICT else HttpStatus.NOT_FOUND,
@@ -767,3 +744,24 @@ data class CompanionAddition(
     val participantIds: List<Long>,
     val position: Int?,
 )
+
+internal fun PreregisterSessionRepository.preregisterWaits(
+    definition: PreregisterSessionDefinition,
+    applicants: Int,
+    categories: Pair<Int, Int>,
+    queued: Long,
+    waitingAllowed: () -> Boolean,
+): Boolean {
+    if (definition.targeted) {
+        val (teacher, other) = PreregisterSeatCategory.remaining(definition, seatUsage(definition.expoId, definition.id))
+        if (queued > 0 || teacher < categories.first || other < categories.second ||
+            definition.capacity.toLong() - occupied(definition.expoId, definition.id) < applicants
+        ) {
+            conflict("일행 전원을 수용할 수 없습니다.")
+        }
+        return false
+    }
+    if (queued == 0L && definition.capacity.toLong() - occupied(definition.expoId, definition.id) >= applicants) return false
+    if (waitingAllowed() && (definition.waitingCapacity ?: 0) - queued >= applicants) return true
+    conflict("일행 전원을 수용할 수 없습니다.")
+}

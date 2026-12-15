@@ -2,7 +2,6 @@ package team.startup.application.domain.application.presentation
 
 import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.responses.ApiResponse
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.http.CacheControl
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.GetMapping
@@ -15,7 +14,6 @@ import team.startup.application.domain.application.service.GetProgramSessionSeat
 import java.util.UUID
 
 @RestController
-@ConditionalOnProperty(name = ["application.program-sessions.enabled"], havingValue = "true")
 class ProgramSessionSeatsController(
     private val service: GetProgramSessionSeatsService,
 ) {

@@ -1,8 +1,10 @@
 package team.startup.application.domain.application.service.impl
 
 import org.springframework.beans.factory.ObjectProvider
+import org.springframework.dao.DataAccessException
 import org.springframework.dao.PessimisticLockingFailureException
 import org.springframework.http.HttpStatus
+import org.springframework.jdbc.UncategorizedSQLException
 import org.springframework.stereotype.Component
 import org.springframework.transaction.support.TransactionTemplate
 import org.springframework.web.server.ResponseStatusException
@@ -54,7 +56,10 @@ class ProgramSessionAdmission(
             }
         val command = request.copy(expoId = expoId, onsite = onsite)
         require(command.expoId.isNotBlank() && command.programId > 0 && command.participantId > 0 && command.formVersion > 0)
-        require(command.sessionId.isNotBlank() && command.idempotencyKey.isNotBlank() && command.idempotencyKey.length <= 200)
+        require(
+            command.sessionId.isNotBlank() && command.idempotencyKey.isNotBlank() &&
+                command.idempotencyKey.length <= PROGRAM_IDEMPOTENCY_KEY_MAX_LENGTH,
+        )
         require(command.answers.isObject)
         val managed = gateway.managedParticipant(command.expoId, command.sessionId, command.participantId)
         val occupation = managed.occupation
@@ -63,12 +68,13 @@ class ProgramSessionAdmission(
         val definition =
             gateway.programDefinition(command.expoId, command.programType, command.programId)
                 ?: throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "프로그램 정책 공급자가 준비되지 않았습니다.")
+        definition.requireFeatureEnabled()
         val policy = definition.policy ?: conflict("참가자 신청 정책이 없는 프로그램입니다.")
         val guardianProvider = guardianEligibility.ifAvailable
         if (policy.guardianPolicy != null && guardianProvider == null) {
             throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "보호자 자격 공급자가 준비되지 않았습니다.")
         }
-        guardianProvider?.validateSingle(command, definition, occupation)
+        val guardianForm = guardianProvider?.validateSingle(command, definition, occupation)
         val preregistered = !(command.onsite && managed.fieldRegistered)
         if (preregistered) preregisterEligibility(definition, command, lock = false)
         if (occupation == null || occupation !in policy.allowedOccupations) {
@@ -80,7 +86,7 @@ class ProgramSessionAdmission(
         val provider =
             forms.ifAvailable
                 ?: throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "프로그램 폼 조회 계약이 준비되지 않았습니다.")
-        val form = provider.loadAndValidate(command.expoId, policy.formId, command.formVersion, command.answers)
+        val form = guardianForm ?: provider.loadAndValidate(command.expoId, policy.formId, command.formVersion, command.answers)
         if (form.expoId != command.expoId || form.id != policy.formId || form.purpose != "PROGRAM" || form.version != command.formVersion) {
             conflict("프로그램 폼 또는 버전이 변경되었습니다.")
         }
@@ -97,7 +103,13 @@ class ProgramSessionAdmission(
                         null
                     }
                 }
-            } catch (ex: PessimisticLockingFailureException) {
+            } catch (ex: DataAccessException) {
+                // 그룹 잠금 대기가 lock_timeout(ProgramSessionApplicationRepository.limitLockWait)을 넘기면 409로 응답해 같은 멱등 키 재시도를 안내한다.
+                if (ex !is PessimisticLockingFailureException &&
+                    (ex !is UncategorizedSQLException || ex.sqlException?.sqlState != LOCK_NOT_AVAILABLE)
+                ) {
+                    throw ex
+                }
                 throw ProgramApplicationConflictException("신청이 몰려 처리하지 못했습니다. 같은 멱등 키로 재시도해 주세요.").apply { initCause(ex) }
             }
         deadline?.let { throw it }
@@ -117,7 +129,7 @@ class ProgramSessionAdmission(
         ledger.lockParticipant(command.participantId)
         replay(command)?.let { return it }
         val currentField =
-            fieldEligibility?.current(UUID.fromString(command.expoId), command.participantId, !preregistered, command.onsite)
+            fieldEligibility?.current(UUID.fromString(command.expoId), command.participantId, command.onsite)
                 ?: !preregistered
         if (!command.onsite || !currentField) preregisterEligibility(definition, command, lock = true)
         waitlist.lock(definition)
@@ -132,7 +144,7 @@ class ProgramSessionAdmission(
         }
         if (waitlist.isDeleted(definition)) conflict("삭제된 프로그램입니다.")
         // #261: 현장 신청은 같은 묶음의 본인 사전 대기를 취소하고 진행한다. 아래 거절은 모두 롤백되어 대기가 그대로 남는다.
-        // ponytail: 다른 프로그램 대기의 제안 좌석이 풀리면 그 프로그램 승급은 다음 계기(스케줄러·취소·신청)에 맡긴다.
+        // 다른 프로그램 대기의 제안 좌석이 풀리면 그 프로그램 승급은 다음 계기(스케줄러·취소·신청)에 맡긴다.
         val replaced =
             if (command.onsite) {
                 ledger.onsiteReplaceableWaiting(
@@ -219,9 +231,7 @@ class ProgramSessionAdmission(
         if (!waiting && traineeId == null) {
             standards.saveAndFlush(StandardProgramApplication(participantId = command.participantId, standardProgramId = command.programId))
         } else if (!waiting && traineeId != null) {
-            operations.lockVersion(traineeId)
-            trainings.saveAndFlush(TrainingProgramApplication(traineeId = traineeId, trainingProgramId = command.programId))
-            operations.incrementVersion(traineeId)
+            confirmTrainingProgram(operations, trainings, traineeId, command.programId)
         }
         ledger.save(command, definition, form, receipt, channel?.name)
         repository.event(receipt.applicationId, receipt.status)
@@ -269,6 +279,22 @@ class ProgramSessionAdmission(
     }
 }
 
+// PostgreSQL lock_not_available. Spring은 lock_timeout 초과를 UncategorizedSQLException으로 감싼다.
+private const val LOCK_NOT_AVAILABLE = "55P03"
+
 internal class ProgramSessionAdmissionDeadlineException(
     message: String,
 ) : ProgramApplicationConflictException(message)
+
+internal fun confirmTrainingProgram(
+    operations: TrainingOperationRepository,
+    trainings: TrainingProgramApplicationRepository,
+    traineeId: Long,
+    programId: Long,
+) {
+    operations.lockVersion(traineeId)
+    trainings.saveAndFlush(TrainingProgramApplication(traineeId = traineeId, trainingProgramId = programId))
+    operations.incrementVersion(traineeId)
+}
+
+internal const val PROGRAM_IDEMPOTENCY_KEY_MAX_LENGTH = 200

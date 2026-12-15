@@ -1,6 +1,5 @@
 package team.startup.application.domain.application.service.impl
 
-import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Component
 import org.springframework.transaction.annotation.Propagation
@@ -28,8 +27,6 @@ class FieldVisitCancellation(
     private val ledger: PreregisterSessionLedger,
     private val programs: ProgramSessionApplicationRepository,
     private val trainings: TrainingProgramApplicationRepository,
-    @Value("\${application.attendance.enabled:false}") private val attendanceEnabled: Boolean,
-    @Value("\${application.field-visits.enabled:false}") private val enabled: Boolean,
 ) {
     fun execute(
         command: CancelOwnerApplicationCommand,
@@ -39,7 +36,6 @@ class FieldVisitCancellation(
         val generation = command.generation?.takeIf { it > 0 } ?: reject("FIELD_GENERATION_REQUIRED", HttpStatus.BAD_REQUEST)
         val original = owned(id, command.expoId, party)
         if (original.generation != generation) reject("FIELD_GENERATION_CHANGED")
-        if (!attendanceEnabled || !enabled) reject("EXTERNAL_CONTRACT_REQUIRED", HttpStatus.SERVICE_UNAVAILABLE)
         deliveries.lock(command.expoId, id).use {
             deliveries.find(id)?.let(::deliver)
             val current = owned(id, command.expoId, party)
@@ -110,6 +106,7 @@ class FieldVisitCancellation(
         expoId: UUID,
         sessionId: String,
         party: OwnerApplicationParty,
+        resolvedPhone: String? = null,
     ): List<OwnerFieldVisitItem> =
         visits.findByParticipants(expoId, party.participants.map { it.participantId }).map { visit ->
             val reason =
@@ -126,13 +123,13 @@ class FieldVisitCancellation(
                         "CANCELLED"
                     }
 
-                    !attendanceEnabled || !enabled -> {
-                        "EXTERNAL_CONTRACT_REQUIRED"
-                    }
-
                     else -> {
                         try {
-                            val verified = user.verify(GetOwnerCancellationStatusCommand(expoId, sessionId, visit.participantId))
+                            val verified =
+                                user.verify(
+                                    GetOwnerCancellationStatusCommand(expoId, sessionId, visit.participantId),
+                                    resolvedPhone,
+                                )
                             if (verified.status.representative !=
                                 party.participants.single { it.participantId == visit.participantId }.representative
                             ) {

@@ -20,11 +20,8 @@ class OutboundInternalTokenConfigTests {
             .withUserConfiguration(RegistrationGateway::class.java, AdminGroupMessageGateway::class.java)
             .withPropertyValues(
                 "APPLICATION_INTERNAL_TOKEN=$SELF_TOKEN",
-                "APPLICATION_REGISTRATION_ENABLED=false",
-                // CI의 local 프로필이 읽는 .env 값과 무관하게 누락 상태에서 시작한다.
-                *listOf("REGISTRATION_EXPO", "REGISTRATION_FORM", "REGISTRATION_USER")
-                    .map { "APPLICATION_${it}_INTERNAL_TOKEN=" }
-                    .toTypedArray(),
+                // 신청 대상 토큰은 언제나 필요하다. 각 테스트가 하나씩 비워 본다.
+                *REGISTRATION_TOKENS.values.toTypedArray(),
                 *listOf("EXPO", "USER", "NOTIFICATION")
                     .flatMap {
                         listOf(
@@ -35,42 +32,18 @@ class OutboundInternalTokenConfigTests {
             )
 
     @Test
-    fun `disabled registration and unconfigured admin group messaging start without target tokens`() {
+    fun `unconfigured admin group messaging starts without its target tokens`() {
         runner.run { assertNull(it.startupFailure) }
     }
 
     @Test
-    fun `enabled registration fails at startup for each missing target token instead of using the self token`() {
-        val tokens =
-            mapOf(
-                "EXPO" to "APPLICATION_REGISTRATION_EXPO_INTERNAL_TOKEN=expo-token",
-                "FORM" to "APPLICATION_REGISTRATION_FORM_INTERNAL_TOKEN=form-token",
-                "USER" to "APPLICATION_REGISTRATION_USER_INTERNAL_TOKEN=user-token",
-            )
-        tokens.keys.forEach { missing ->
+    fun `registration fails at startup for each missing target token instead of using the self token`() {
+        REGISTRATION_TOKENS.keys.forEach { missing ->
             runner
-                .withPropertyValues("APPLICATION_REGISTRATION_ENABLED=true", *tokens.filterKeys { it != missing }.values.toTypedArray())
+                // 테스트 classpath의 config/application.yaml이 env 자리표시자보다 앞서므로 속성 키를 직접 비운다.
+                .withPropertyValues("application.registration.${missing.lowercase()}-internal-token=")
                 .run { assertStartupFailure(it.startupFailure, "APPLICATION_REGISTRATION_${missing}_INTERNAL_TOKEN") }
         }
-        runner
-            .withPropertyValues("APPLICATION_REGISTRATION_ENABLED=true", *tokens.values.toTypedArray())
-            .run { assertNull(it.startupFailure) }
-    }
-
-    @Test
-    fun `field visits require Attendance target configuration when registration is enabled`() {
-        val field =
-            runner.withPropertyValues(
-                "APPLICATION_REGISTRATION_ENABLED=true",
-                "APPLICATION_FIELD_VISITS_ENABLED=true",
-                "APPLICATION_REGISTRATION_EXPO_INTERNAL_TOKEN=expo-token",
-                "APPLICATION_REGISTRATION_FORM_INTERNAL_TOKEN=form-token",
-                "APPLICATION_REGISTRATION_USER_INTERNAL_TOKEN=user-token",
-                "APPLICATION_ATTENDANCE_URL=http://127.0.0.1:1",
-                "APPLICATION_ATTENDANCE_INTERNAL_TOKEN=",
-            )
-        field.run { assertStartupFailure(it.startupFailure, "APPLICATION_ATTENDANCE_INTERNAL_TOKEN") }
-        field.withPropertyValues("APPLICATION_ATTENDANCE_INTERNAL_TOKEN=attendance-token").run { assertNull(it.startupFailure) }
     }
 
     @Test
@@ -105,6 +78,8 @@ class OutboundInternalTokenConfigTests {
 
     private companion object {
         const val SELF_TOKEN = "application-self-token"
+        val REGISTRATION_TOKENS =
+            listOf("EXPO", "FORM", "USER").associateWith { "APPLICATION_REGISTRATION_${it}_INTERNAL_TOKEN=${it.lowercase()}-token" }
         val SECRETS = listOf(SELF_TOKEN, "expo-token", "form-token", "user-token", "EXPO-token", "USER-token", "NOTIFICATION-token")
     }
 }

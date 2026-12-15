@@ -9,23 +9,29 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.mockito.Mockito.doAnswer
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
+import org.springframework.dao.DataAccessResourceFailureException
 import org.springframework.http.MediaType
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
+import org.springframework.web.server.ResponseStatusException
 import org.testcontainers.junit.jupiter.Container
 import org.testcontainers.junit.jupiter.Testcontainers
 import org.testcontainers.postgresql.PostgreSQLContainer
 import team.startup.application.domain.application.repository.PreregisterReservationRepository
 import team.startup.application.domain.application.repository.PreregisterSessionRepository
+import team.startup.application.domain.application.repository.ProgramSessionApplicationRepository
+import team.startup.application.domain.application.service.impl.ParticipantSaveRejectedException
 import team.startup.application.domain.application.service.impl.PreregisterRecoveryScheduler
 import team.startup.application.domain.application.service.impl.PreregisterRegistrationWorkflow
 import team.startup.application.domain.application.service.impl.PreregisterSessionLedger
@@ -33,6 +39,8 @@ import team.startup.application.domain.application.service.impl.SessionAttendanc
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.ObjectMapper
 import java.net.InetSocketAddress
+import java.sql.DriverManager
+import java.sql.SQLException
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.util.UUID
@@ -40,12 +48,12 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 
 @SpringBootTest(
     properties = [
-        "eureka.client.enabled=false", "application.registration.enabled=true", "application.attendance.enabled=true",
-        "application.registration.recovery-delay-ms=3600000", "application.attendance.poll-delay-ms=3600000",
+        "eureka.client.enabled=false", "application.registration.recovery-delay-ms=3600000", "application.attendance.poll-delay-ms=3600000",
     ],
 )
 @AutoConfigureMockMvc
@@ -65,9 +73,11 @@ class PreregisterRegistrationHttpTests {
 
     @Autowired private lateinit var reservations: PreregisterReservationRepository
 
-    @Autowired private lateinit var repository: PreregisterSessionRepository
+    @MockitoSpyBean private lateinit var repository: PreregisterSessionRepository
 
     @Autowired private lateinit var ledger: PreregisterSessionLedger
+
+    @Autowired private lateinit var programs: ProgramSessionApplicationRepository
 
     @BeforeEach
     fun reset() {
@@ -160,7 +170,15 @@ class PreregisterRegistrationHttpTests {
     @Test
     fun `target sessions require a representative occupation and take no waiting party`() {
         target(teacher = 2, nonTeacher = 3)
-        assertEquals(400, submit())
+        val response = submitResponse()
+        assertEquals(400, response.status)
+        val body = mapper.readTree(response.contentAsString)
+        assertEquals(400, body["status"].asInt())
+        assertEquals("OCCUPATION_REQUIRED", body["code"].asString())
+        assertEquals(
+            "대상별 정원 회차는 대표자 직업 답변이 필요합니다. 사전등록 폼의 직업 문항을 확인해 주세요.",
+            body["message"].asString(),
+        )
         assertEquals(0, count("tb_preregister_reservation"))
         jdbc.update(
             "INSERT INTO tb_preregister_reservation " +
@@ -482,7 +500,7 @@ class PreregisterRegistrationHttpTests {
                     "trainingId" to "training-1",
                 ),
             )
-        for (path in listOf("/application/field/standard/$EXPO", "/application/field/$EXPO")) {
+        for (path in listOf("/application/field/$EXPO")) {
             assertEquals(
                 400,
                 mvc
@@ -711,6 +729,25 @@ class PreregisterRegistrationHttpTests {
     }
 
     @Test
+    fun `count delivery stops starting rows at the tick budget and resumes pending rows next tick`() {
+        reservations.enqueueCounts(EXPO, listOf(42L, 43L))
+        val delivered = mutableListOf<Long>()
+        var elapsed = 0L
+
+        recovery.deliverCounts(nanoTime = { elapsed }) { _, participantId ->
+            delivered.add(participantId)
+            elapsed = TimeUnit.SECONDS.toNanos(5)
+        }
+
+        assertEquals(listOf(42L), delivered)
+        assertEquals(1, count("tb_preregister_count_outbox"))
+        assertEquals(0, jdbc.queryForObject("SELECT attempts FROM tb_preregister_count_outbox", Int::class.java))
+        recovery.deliverCounts { _, participantId -> delivered.add(participantId) }
+        assertEquals(listOf(42L, 43L), delivered)
+        assertEquals(0, count("tb_preregister_count_outbox"))
+    }
+
+    @Test
     fun `busy or failed count delivery does not starve another Expo`() {
         val anotherExpo = UUID.randomUUID()
         reservations.enqueueCounts(EXPO, listOf(42L))
@@ -729,7 +766,7 @@ class PreregisterRegistrationHttpTests {
                 }
             assertTrue(entered.await(5, TimeUnit.SECONDS))
             val delivered = mutableListOf<Long>()
-            reservations.deliverCounts { _, participantId ->
+            recovery.deliverCounts { _, participantId ->
                 delivered.add(participantId)
                 if (participantId ==
                     42L
@@ -741,6 +778,10 @@ class PreregisterRegistrationHttpTests {
             }
             assertEquals(listOf(42L, 43L), delivered)
             assertEquals(1, count("tb_preregister_count_outbox"))
+            assertEquals(
+                1,
+                jdbc.queryForObject("SELECT attempts FROM tb_preregister_count_outbox WHERE participant_id = 42", Int::class.java),
+            )
             release.countDown()
             locked.get(5, TimeUnit.SECONDS)
         } finally {
@@ -750,7 +791,38 @@ class PreregisterRegistrationHttpTests {
     }
 
     @Test
-    fun `capacity readers share a lock while submission waits for all readers`() {
+    fun `failed Expo with a full candidate backlog does not delay another Expo in the same tick`() {
+        val anotherExpo = UUID.randomUUID()
+        reservations.enqueueCounts(EXPO, (1000L..1099L).toList())
+        reservations.enqueueCounts(anotherExpo, listOf(43L))
+        jdbc.update(
+            "UPDATE tb_preregister_count_outbox SET next_attempt_at = clock_timestamp() - INTERVAL '1 minute' WHERE expo_id = ?",
+            EXPO,
+        )
+        val attempted = mutableListOf<UUID>()
+
+        recovery.deliverCounts { expoId, _ ->
+            attempted.add(expoId)
+            if (expoId == EXPO) {
+                throw org.springframework.web.server
+                    .ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE)
+            }
+        }
+
+        assertEquals(listOf(EXPO, anotherExpo), attempted)
+        assertEquals(100, count("tb_preregister_count_outbox"))
+        assertEquals(1L, jdbc.queryForObject("SELECT sum(attempts) FROM tb_preregister_count_outbox", Long::class.java))
+        assertEquals(
+            99,
+            jdbc.queryForObject("SELECT count(*) FROM tb_preregister_count_outbox WHERE attempts = 0", Int::class.java),
+        )
+        recovery.deliverCounts { expoId, _ -> attempted.add(expoId) }
+        assertEquals(101, attempted.size)
+        assertEquals(1, count("tb_preregister_count_outbox"))
+    }
+
+    @Test
+    fun `shared ledger locks allow capacity reads while submissions wait`() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val pool = Executors.newFixedThreadPool(3)
@@ -782,8 +854,8 @@ class PreregisterRegistrationHttpTests {
         val available = capacity()
         assertEquals(20, available.get("remaining").intValue())
         assertEquals(5, available.get("maxApplicants").intValue())
-        // Waiting intake is disabled in this class: Expo's waiting capacity is reported but never offered.
-        assertEquals(99, available.get("appliedWaitingCapacity").intValue())
+        // Sessions in this class have no waiting capacity, so no waiting is offered.
+        assertEquals(0, available.get("appliedWaitingCapacity").intValue())
         assertEquals(0, available.get("maxWaitingApplicants").intValue())
         assertEquals(0, count("tb_preregister_session_state"))
         capacity.set(2)
@@ -1023,6 +1095,174 @@ class PreregisterRegistrationHttpTests {
     }
 
     @Test
+    fun `field cancellation lock order preserves its fifteen second timeout`() {
+        ledger.transactions.executeWithoutResult {
+            programs.limitLockWait()
+            ledger.lock(EXPO)
+            assertEquals("15s", jdbc.queryForObject("SHOW lock_timeout", String::class.java))
+            programs.lockParticipant(1)
+            assertEquals("15s", jdbc.queryForObject("SHOW lock_timeout", String::class.java))
+        }
+        ledger.transactions.executeWithoutResult {
+            programs.limitLockWait()
+            repository.registrationLock(EXPO)
+            assertEquals("15s", jdbc.queryForObject("SHOW lock_timeout", String::class.java))
+        }
+    }
+
+    @Test
+    fun `User rejection waits for failure recording and releases reserved seats`() {
+        userStatus.set(503)
+        assertEquals(503, submit("reject-lock"))
+        userStatus.set(409)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        userGate.set(entered to release)
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val pending =
+                pool.submit<ResponseStatusException> {
+                    assertThrows(ParticipantSaveRejectedException::class.java) {
+                        workflow.recover(EXPO, "reject-lock")
+                    }
+                }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            withExpoLock {
+                release.countDown()
+                assertThrows(TimeoutException::class.java) { pending.get(3500, TimeUnit.MILLISECONDS) }
+            }
+            assertEquals(409, pending.get(5, TimeUnit.SECONDS).statusCode.value())
+            assertEquals("REJECTED", jdbc.queryForObject("SELECT state FROM tb_preregister_reservation", String::class.java))
+            assertEquals(5, capacity().get("remaining").intValue())
+        } finally {
+            release.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `recovery failure recording does not convert lock timeout to conflict`() {
+        userStatus.set(503)
+        assertEquals(503, submit("recover-lock"))
+        userStatus.set(409)
+        val failure = DataAccessResourceFailureException("lock timeout", SQLException("timeout", "55P03"))
+        val locks = AtomicInteger()
+        doAnswer { invocation ->
+            if (locks.incrementAndGet() == 2) throw failure
+            invocation.callRealMethod()
+        }.`when`(repository).lock(EXPO)
+        val thrown =
+            assertThrows(DataAccessResourceFailureException::class.java) {
+                workflow.recover(EXPO, "recover-lock")
+            }
+        assertEquals(failure, thrown)
+        assertEquals("RESERVED", jdbc.queryForObject("SELECT state FROM tb_preregister_reservation", String::class.java))
+    }
+
+    @Test
+    fun `exclusive lock contention returns 409 and the same key can retry`() {
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            withExpoLock {
+                val pending = pool.submit<Int> { submit("lock-retry") }
+                assertEquals(409, pending.get(8, TimeUnit.SECONDS))
+                assertEquals(0, count("tb_preregister_reservation"))
+                assertTrue(userRequests.isEmpty())
+            }
+            assertEquals(201, submit("lock-retry"))
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `completion lock timeout retains seats and replays the original User request`() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        userGate.set(entered to release)
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val pending = pool.submit<Int> { submit("completion-lock") }
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            withExpoLock {
+                release.countDown()
+                assertEquals(409, pending.get(8, TimeUnit.SECONDS))
+                assertEquals("RESERVED", jdbc.queryForObject("SELECT state FROM tb_preregister_reservation", String::class.java))
+                assertEquals(0, count("tb_preregister_application"))
+                assertEquals(0, count("tb_session_attendance_outbox"))
+                assertEquals(0, count("tb_preregister_count_outbox"))
+            }
+            assertEquals(4, capacity().get("remaining").intValue())
+            val original = userRequests.single()
+            assertEquals(201, submit("completion-lock"))
+            assertEquals(listOf(original, original), userRequests.toList())
+            assertEquals(1, stored.size)
+            assertEquals(1, count("tb_preregister_application"))
+            assertEquals(1, count("tb_session_attendance_outbox"))
+            assertEquals(1, count("tb_preregister_count_outbox"))
+        } finally {
+            release.countDown()
+            userGate.set(null)
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `public capacity does not wait for an exclusive expo lock`() {
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            withExpoLock {
+                assertEquals(5, pool.submit<Int> { capacity().get("remaining").intValue() }.get(8, TimeUnit.SECONDS))
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    private fun withExpoLock(action: () -> Unit) {
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+            connection.autoCommit = false
+            try {
+                connection.prepareStatement("SELECT pg_advisory_xact_lock(34, hashtext(?))").use {
+                    it.setString(1, EXPO.toString())
+                    it.execute()
+                }
+                action()
+            } finally {
+                connection.rollback()
+            }
+        }
+    }
+
+    @Test
+    fun `capacity uses one snapshot when a waiting reservation is promoted between counts`() {
+        jdbc.update(
+            "INSERT INTO tb_preregister_reservation " +
+                "(expo_id, request_id, session_id, command, user_request, applicants, state, queue_seq) " +
+                "VALUES (?, 'reserved', 1, 'reserved', '{}', 1, 'RESERVED', NULL), " +
+                "(?, 'waiting', 1, 'waiting', '{}', 1, 'WAITING', 1)",
+            EXPO,
+            EXPO,
+        )
+        doAnswer { invocation ->
+            val occupied = invocation.callRealMethod()
+            DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+                connection.createStatement().use {
+                    assertEquals(
+                        1,
+                        it.executeUpdate("UPDATE tb_preregister_reservation SET state = 'RESERVED' WHERE request_id = 'waiting'"),
+                    )
+                }
+            }
+            occupied
+        }.`when`(repository).occupied(EXPO, 1)
+        val snapshot = capacity()
+        assertEquals(1, snapshot.get("confirmed").intValue())
+        assertEquals(1, snapshot.get("waiting").intValue())
+        assertEquals(0, snapshot.get("remaining").intValue())
+    }
+
+    @Test
     fun `local commit failure after User success keeps reservation and replays same User request`() {
         jdbc.execute(
             "ALTER TABLE tb_preregister_reservation ADD CONSTRAINT reject_completion " +
@@ -1235,7 +1475,7 @@ class PreregisterRegistrationHttpTests {
                             path.contains("/preregister-sessions/") -> {
                                 val id = path.substringAfterLast('/').toLong()
                                 200 to
-                                    """{"id":$id,"expoId":"$EXPO","title":"Morning","startedAt":"2030-01-01T00:00:00Z","endedAt":"2030-01-01T01:00:00Z","place":"Place","capacity":${capacity.get()},"waitingCapacity":99,"closed":false,"revision":1,"cancelEndedAt":"2030-01-01T00:00:00Z"}"""
+                                    """{"id":$id,"expoId":"$EXPO","title":"Morning","startedAt":"2030-01-01T00:00:00Z","endedAt":"2030-01-01T01:00:00Z","place":"Place","capacity":${capacity.get()},"waitingCapacity":0,"closed":false,"revision":1,"cancelEndedAt":"2030-01-01T00:00:00Z"}"""
                                         .let { text ->
                                             targetCapacities.get()?.let { (t, n) ->
                                                 text.dropLast(1) + ""","teacherCapacity":$t,"nonTeacherCapacity":$n}"""
@@ -1266,7 +1506,7 @@ class PreregisterRegistrationHttpTests {
                             else -> {
                                 val today = LocalDate.now(java.time.ZoneId.of("Asia/Seoul")).plusDays(expoDayOffset.get().toLong())
                                 200 to
-                                    """{"startedDay":"$today","finishedDay":"$today","participantPhoneVerificationRequired":$phoneVerificationRequired,"participantPhoneVerificationRevision":0}"""
+                                    """{"features":${ExpoFeatureFixtures.json()},"startedDay":"$today","finishedDay":"$today","participantPhoneVerificationRequired":$phoneVerificationRequired,"participantPhoneVerificationRevision":0}"""
                             }
                         }
                     if (status != 0) {

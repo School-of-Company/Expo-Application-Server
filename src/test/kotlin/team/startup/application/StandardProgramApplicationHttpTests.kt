@@ -29,6 +29,10 @@ import java.util.concurrent.TimeUnit
 @AutoConfigureMockMvc
 @Testcontainers
 class StandardProgramApplicationHttpTests {
+    // 정책 없는 구형 내부 신청 경로를 본다. Expo 정의 조회는 빈 목록으로 대신한다.
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private lateinit var registrationGateway: team.startup.application.domain.application.service.impl.RegistrationGateway
+
     @Autowired private lateinit var mvc: MockMvc
 
     @Autowired private lateinit var jdbc: JdbcTemplate

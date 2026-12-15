@@ -19,6 +19,11 @@ class PreregisterSessionLedger(
 ) {
     val transactions = TransactionTemplate(transactionManager)
 
+    fun registrationLock(expoId: UUID) {
+        repository.registrationLock(expoId)
+        if (repository.expoDeleted(expoId)) conflict("삭제된 박람회입니다.")
+    }
+
     fun lock(expoId: UUID) {
         repository.lock(expoId)
         if (repository.expoDeleted(expoId)) conflict("삭제된 박람회입니다.")
@@ -97,4 +102,7 @@ class PreregisterSessionLedger(
 
 internal fun conflict(message: String): Nothing = throw ResponseStatusException(HttpStatus.CONFLICT, message)
 
-internal fun badSessionRequest(message: String): Nothing = throw ResponseStatusException(HttpStatus.BAD_REQUEST, message)
+internal fun badSessionRequest(
+    message: String,
+    code: String = "INVALID_REQUEST",
+): Nothing = throw RegistrationRequestRejectedException(message, code)

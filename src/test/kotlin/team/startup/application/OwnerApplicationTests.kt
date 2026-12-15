@@ -136,6 +136,36 @@ class OwnerApplicationTests {
     }
 
     @Test
+    fun `slow program cancellation definition does not hold the preregistration expo lock`() {
+        val receipt = applyProgram.execute(programCommand())
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        definitionGate = entered to release
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val cancellation =
+                pool.submit {
+                    cancel.execute(
+                        cancelCommand(receipt.applicationId.toString(), OwnerApplicationType.STANDARD),
+                    )
+                }
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            transactions.executeWithoutResult {
+                jdbc.execute("SET LOCAL lock_timeout = '1s'")
+                preregister.lock(EXPO)
+                preregister.insert(EXPO, 1, 100, 100, "CONFIRMED")
+            }
+            release.countDown()
+            cancellation.get(10, TimeUnit.SECONDS)
+        } finally {
+            release.countDown()
+            definitionGate = null
+            pool.shutdownNow()
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
     fun `only managed participants and owner snapshots are returned without session phone or QR`() {
         val own = applyProgram.execute(programCommand())
         val other = applyProgram.execute(programCommand(99).copy(sessionId = "other"))
@@ -154,8 +184,9 @@ class OwnerApplicationTests {
         assertEquals(mapper.readTree("""{"101":"yes"}"""), program.answers)
         assertEquals(listOf("CONFIRMED"), program.history.map { it.status })
         assertTrue(program.applied)
-        assertFalse(program.cancellable)
-        assertEquals("EXTERNAL_CONTRACT_REQUIRED", program.cancellationBlockedReason)
+        // 출석 전달이 언제나 켜져 있어 User·Attendance 상태를 읽고 취소할 수 있다.
+        assertTrue(program.cancellable)
+        assertEquals("", program.cancellationBlockedReason)
         val json = mapper.writeValueAsString(response)
         assertFalse(json.contains("phoneNumber") || json.contains("sessionId") || json.contains("code"))
         failure(HttpStatus.NOT_FOUND) { cancel.execute(cancelCommand("3")) }
@@ -382,6 +413,8 @@ class OwnerApplicationTests {
 
     @Test
     fun `promotion skips waiting participants without confirmed preregistration`() {
+        // 회차 전날 00:00 KST 전이라 참여 제안 대신 자동 승급한다.
+        currentDefinition = definition.copy(startedAt = "2099-12-30T00:00:00Z")
         val confirmed = applyProgram.execute(programCommand())
         val stale = applyProgram.execute(programCommand(2))
         val next = applyProgram.execute(programCommand(99).copy(sessionId = "other"))
@@ -857,6 +890,8 @@ class OwnerApplicationTests {
         @Volatile private var deadline = END
 
         @Volatile private var traineeId: Long? = null
+
+        @Volatile private var definitionGate: Pair<CountDownLatch, CountDownLatch>? = null
         private val closedPermits = AtomicInteger()
         private val adminGuards = CopyOnWriteArrayList<Long>()
         private val server =
@@ -899,11 +934,19 @@ class OwnerApplicationTests {
                             }
 
                             path.contains("standard-programs/") -> {
-                                ObjectMapper().writeValueAsString(currentDefinition)
+                                definitionGate?.let { (entered, release) ->
+                                    entered.countDown()
+                                    check(release.await(15, TimeUnit.SECONDS))
+                                }
+                                ExpoFeatureFixtures.programEnabled(ObjectMapper().writeValueAsString(currentDefinition))
                             }
 
                             path.endsWith("training-programs/batch") -> {
-                                ObjectMapper().writeValueAsString(listOf(currentDefinition.copy(programType = ProgramSessionType.TRAINING)))
+                                ExpoFeatureFixtures.programEnabled(
+                                    ObjectMapper().writeValueAsString(
+                                        listOf(currentDefinition.copy(programType = ProgramSessionType.TRAINING)),
+                                    ),
+                                )
                             }
 
                             path.endsWith("resolve-or-create-by-participant") -> {
@@ -912,6 +955,18 @@ class OwnerApplicationTests {
 
                             path.contains("preregister-sessions/") -> {
                                 ObjectMapper().writeValueAsString(session)
+                            }
+
+                            // 출석 전달이 언제나 켜져 있어 신청 조회가 User·Attendance 취소 상태를 읽는다.
+                            path.endsWith("standard-participants/cancellation-status") -> {
+                                val id = ObjectMapper().readTree(body).path("participantId").asLong()
+                                """{"participantId":$id,"representative":${id == 1L},"entered":false,"traineeLinked":false,"linkedTraineeId":null}"""
+                            }
+
+                            path.endsWith("/cancellation-status") -> {
+                                val id = path.split('/')[5].toLong()
+                                """{"participantId":$id,"representative":${id == 1L},"entered":false,"programAttended":false,""" +
+                                    """"traineeLinked":false,"linkedTraineeId":null,"guardState":null}"""
                             }
 
                             else -> {
@@ -932,12 +987,13 @@ class OwnerApplicationTests {
 
         @DynamicPropertySource @JvmStatic
         fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("application.program-sessions.enabled") { true }
             registry.add("application.program-sessions.reconcile-delay") { 3600000 }
             registry.add("application.registration.expo-internal-token") { "test-token" }
             registry.add("application.registration.user-internal-token") { "test-token" }
             registry.add("application.registration.expo-url") { "http://127.0.0.1:${server.address.port}" }
             registry.add("application.registration.user-url") { "http://127.0.0.1:${server.address.port}" }
+            registry.add("application.attendance.url") { "http://127.0.0.1:${server.address.port}" }
+            registry.add("application.attendance.internal-token") { "test-token" }
         }
     }
 }

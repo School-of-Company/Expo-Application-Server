@@ -1,0 +1,29 @@
+# Test-wide values for settings that are required at startup. Test classes override them where needed.
+# Schedulers do not run on their own in tests; a test that needs one calls it or sets its delay.
+application:
+  promotions:
+    bootstrap-servers: 127.0.0.1:9
+    publish-from: 2100-01-01T00:00:00Z
+    delay-ms: 3600000
+  notifications:
+    bootstrap-servers: 127.0.0.1:9
+    publish-from: 2100-01-01T00:00:00Z
+    delay-ms: 3600000
+  promotion-offers:
+    bootstrap-servers: 127.0.0.1:9
+    response-url: https://client.example/application/forms/{expoId}
+    delay-ms: 3600000
+  attendance:
+    url: http://127.0.0.1:9
+    internal-token: test-attendance-token
+    poll-delay-ms: 3600000
+  field-visits:
+    recovery-delay-ms: 3600000
+  program-sessions:
+    reconcile-delay: 3600000
+  registration:
+    recovery-delay-ms: 3600000
+    waitlist-promotion-delay-ms: 3600000
+    expo-internal-token: test-expo-token
+    form-internal-token: test-form-token
+    user-internal-token: test-user-token

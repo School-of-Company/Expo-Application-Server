@@ -34,8 +34,7 @@ import java.util.concurrent.atomic.AtomicReference
 // #199: 이미 신청한 일행이 참가자만 골라 다른 회차를 더한다. User에는 다시 저장하지 않는다.
 @SpringBootTest(
     properties = [
-        "eureka.client.enabled=false", "application.registration.enabled=true", "application.attendance.enabled=true",
-        "application.registration.waitlist-intake-enabled=true", "application.registration.recovery-delay-ms=3600000",
+        "eureka.client.enabled=false", "application.registration.recovery-delay-ms=3600000",
         "application.registration.waitlist-promotion-delay-ms=3600000", "application.attendance.poll-delay-ms=3600000",
     ],
 )
@@ -118,6 +117,26 @@ class PreregisterSessionAdditionHttpTests {
         val rejected = addSession(2, listOf(43))
         assertEquals(400, rejected.status)
         assertEquals("OCCUPATION_NOT_OPEN", mapper.readTree(rejected.contentAsString)["code"].asString())
+    }
+
+    @Test
+    fun `preregistration OFF blocks a new session addition but the stored addition still replays`() {
+        assertEquals(201, register(companion("friend")).status)
+        val created = addSession(2, listOf(42, 43), key = "add-before-off")
+        assertEquals(201, created.status, created.contentAsString)
+        val before = applications()
+        try {
+            ExpoFeatureFixtures.off = setOf("PRE_REGISTRATION")
+            val replay = addSession(2, listOf(42, 43), key = "add-before-off")
+            assertEquals(201, replay.status, replay.contentAsString)
+            assertEquals(mapper.readTree(created.contentAsString), mapper.readTree(replay.contentAsString))
+            val disabled = addSession(2, listOf(42), key = "add-after-off")
+            assertEquals(409, disabled.status, disabled.contentAsString)
+            assertEquals("FEATURE_DISABLED", mapper.readTree(disabled.contentAsString)["code"].asString())
+        } finally {
+            ExpoFeatureFixtures.off = emptySet()
+        }
+        assertEquals(before, applications())
     }
 
     @Test
@@ -374,7 +393,8 @@ class PreregisterSessionAdditionHttpTests {
                             else -> {
                                 val today = LocalDate.now(java.time.ZoneId.of("Asia/Seoul")).plusDays(1)
                                 200 to
-                                    """{"startedDay":"$today","finishedDay":"$today","participantPhoneVerificationRequired":false,""" +
+                                    """{"features":${ExpoFeatureFixtures.json()},""" +
+                                    """"startedDay":"$today","finishedDay":"$today","participantPhoneVerificationRequired":false,""" +
                                     """"participantPhoneVerificationRevision":0}"""
                             }
                         }

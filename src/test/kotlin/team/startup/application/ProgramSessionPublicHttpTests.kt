@@ -29,7 +29,7 @@ import java.util.UUID
 
 @WebMvcTest(
     controllers = [ProgramSessionApplicationController::class],
-    properties = ["application.program-sessions.enabled=true", "application.owner.session-cookie-name=CUSTOM_PARTICIPANT_SESSION"],
+    properties = ["application.owner.session-cookie-name=CUSTOM_PARTICIPANT_SESSION"],
 )
 @Import(
     ProgramSessionSecurityConfig::class,

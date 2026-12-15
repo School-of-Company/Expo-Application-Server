@@ -25,6 +25,7 @@ import team.startup.application.domain.application.presentation.dto.RegisterFiel
 import team.startup.application.domain.application.repository.FieldVisitRegistrationRepository
 import team.startup.application.domain.application.repository.FieldVisitRequestRepository
 import team.startup.application.domain.application.repository.StoredFieldVisitRequest
+import team.startup.application.domain.application.service.impl.ExpoFeature
 import team.startup.application.domain.application.service.impl.ExpoPeriod
 import team.startup.application.domain.application.service.impl.RegisterFieldVisitServiceImpl
 import team.startup.application.domain.application.service.impl.RegistrationGateway
@@ -51,7 +52,7 @@ class FieldVisitWorkflowTests {
 
             override fun rollback(status: TransactionStatus) {}
         }
-    private val workflow = RegisterFieldVisitServiceImpl(gateway, visits, requests, TransactionTemplate(transactionManager), true, true)
+    private val workflow = RegisterFieldVisitServiceImpl(gateway, visits, requests, TransactionTemplate(transactionManager))
 
     @Test
     fun `혼합 일행은 오늘 PRE와 FIELD를 재사용하고 다른날과 신규 사람만 생성한다`() {
@@ -110,6 +111,45 @@ class FieldVisitWorkflowTests {
     }
 
     @Test
+    fun `현장·동행자 기능 OFF는 새 방문일 요청만 저장 전에 막고 같은 키 재시도는 마무리한다`() {
+        val alone = RegisterFieldVisitRequest(listOf(1), emptyList(), true)
+        val withNew = RegisterFieldVisitRequest(listOf(1), listOf(NewFieldParticipant("new", "신규", "GENERAL", null, "GWANGJU")), true)
+        for ((request, off) in listOf(alone to "FIELD_REGISTRATION", withNew to "COMPANION_REGISTRATION")) {
+            prepare(request)
+            `when`(gateway.expoPeriod(expoId.toString()))
+                .thenReturn(ExpoPeriod(today.toString(), today.toString()).apply { featureStates = ExpoFeature.ALL_ON + (off to false) })
+            val disabled = assertThrows<ResponseStatusException> { workflow.execute(FieldVisitCommand(expoId, "session", "key", request)) }
+            assertEquals(409, disabled.statusCode.value())
+            assertEquals("FEATURE_DISABLED", disabled.reason)
+        }
+        `when`(
+            gateway.expoPeriod(expoId.toString()),
+        ).thenReturn(ExpoPeriod(today.toString(), today.toString()).apply { featureStates = null })
+        assertEquals(
+            503,
+            assertThrows<ResponseStatusException> {
+                workflow.execute(
+                    FieldVisitCommand(expoId, "session", "key", alone),
+                )
+            }.statusCode.value(),
+        )
+        verify(gateway, never()).resolveFieldParticipants(expoId, phone, "key", alone)
+        // 이미 저장한 같은 키 요청은 OFF여도 처음 응답을 돌려준다.
+        val original = FieldVisitReceipt(today, emptyList())
+        `when`(requests.exists(expoId, "key")).thenReturn(true)
+        `when`(gateway.expoPeriod(expoId.toString()))
+            .thenReturn(
+                ExpoPeriod(today.toString(), today.toString()).apply {
+                    featureStates =
+                        ExpoFeature.ALL_ON + ("FIELD_REGISTRATION" to false)
+                },
+            )
+        `when`(requests.reserve(expoId, "key", ownerHash, phone, today, alone, 1, (1L..5L).toList()))
+            .thenReturn(StoredFieldVisitRequest(today, alone, phone, emptyList(), original))
+        assertEquals(original, workflow.execute(FieldVisitCommand(expoId, "session", "key", alone)))
+    }
+
+    @Test
     fun `취소 전달 pending 중에는 새로운 활성화가 없고 이전 완료 응답은 재현한다`() {
         val request = RegisterFieldVisitRequest(listOf(1), emptyList(), true)
         prepare(request)
@@ -132,7 +172,7 @@ class FieldVisitWorkflowTests {
 
     private fun prepare(request: RegisterFieldVisitRequest) {
         `when`(gateway.participantSessionPhone(expoId.toString(), "session")).thenReturn(phone)
-        `when`(gateway.managedParty(expoId, "session")).thenReturn(
+        `when`(gateway.managedParty(expoId, "session", phone)).thenReturn(
             OwnerApplicationParty(
                 (1L..5L).map {
                     ManagedOwnerParticipant(

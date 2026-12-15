@@ -12,20 +12,21 @@ import team.startup.application.domain.application.presentation.dto.RecordApplic
 import team.startup.application.domain.application.repository.ApplicationPageViewRepository
 import team.startup.application.domain.application.service.GetAdminApplicationPageViewsService
 import team.startup.application.domain.application.service.RecordApplicationPageViewService
+import team.startup.application.domain.application.time.ExpoProgramTime
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneId
 import java.util.UUID
 
-private val SEOUL = ZoneId.of("Asia/Seoul")
+private val SEOUL = ExpoProgramTime.seoul
 
 @Service
 class RecordApplicationPageViewServiceImpl(
     private val repository: ApplicationPageViewRepository,
 ) : RecordApplicationPageViewService {
-    // ponytail: unknown expoIds are accepted without an Expo call; the Gateway per-IP limit bounds junk rows.
+    // ponytail: unknown expoIds are accepted without an Expo call; the Gateway per-IP limit bounds junk rows and
+    // purgeVisitorsBefore drops their visitor hashes, leaving one daily row per expoId and day. Check expoId if those rows grow.
     @Transactional
     override fun execute(command: RecordApplicationPageViewCommand) {
         val date = LocalDate.now(SEOUL)

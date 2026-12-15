@@ -163,7 +163,7 @@ class StudentGuardianEligibilityAdapterTests {
                 start()
             }
         val url = "http://127.0.0.1:${server.address.port}"
-        gateway = RegistrationGateway(mapper, url, url, url, "expo-token", "form-token", "user-token", programSessionsEnabled = true)
+        gateway = RegistrationGateway(mapper, url, url, url, "expo-token", "form-token", "user-token")
         adapter = StudentGuardianEligibilityAdapter(gateway, ProgramFormAdapter(gateway), jdbc, mapper)
     }
 

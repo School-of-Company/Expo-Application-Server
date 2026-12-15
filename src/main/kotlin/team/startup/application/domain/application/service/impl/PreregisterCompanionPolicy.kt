@@ -1,6 +1,5 @@
 package team.startup.application.domain.application.service.impl
 
-import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.HttpStatus
 import org.springframework.http.HttpStatusCode
 import org.springframework.stereotype.Component
@@ -60,7 +59,7 @@ data class CompanionAvailability(
 
 /**
  * 내 신청 화면이 문구를 고를 code를 싣는 거절(#271). 응답 본문은 `{status, code}`이고 [code]는 조회의
- * `companionAddBlockedReason`과 같은 이름을 쓴다. [message]는 로그에만 남는다.
+ * `companionAddBlockedReason`과 같은 이름을 쓴다. 400에는 공개 가능한 [message]도 싣는다.
  */
 class OwnerApplicationRejectedException(
     status: HttpStatusCode,
@@ -80,8 +79,6 @@ class PreregisterCompanionPolicy(
     private val reservations: PreregisterReservationRepository,
     private val clock: Clock,
     private val waitlist: PreregisterWaitlist,
-    @Value("\${application.attendance.enabled:false}") private val attendanceEnabled: Boolean,
-    @Value("\${application.registration.waitlist-intake-enabled:false}") private val waitlistIntake: Boolean,
 ) {
     fun observe(
         expoId: UUID,
@@ -119,9 +116,6 @@ class PreregisterCompanionPolicy(
             return blocked("NOT_REPRESENTATIVE_PREREGISTRATION", "신청을 찾을 수 없습니다.", HttpStatus.NOT_FOUND)
         }
         if (application.status != "CONFIRMED") return blocked("APPLICATION_STATE_CHANGED", "확정된 사전등록에만 동행자를 추가할 수 있습니다.")
-        if (!attendanceEnabled) {
-            return blocked("EXTERNAL_CONTRACT_REQUIRED", "참여 서비스 회차 통지를 활성화해야 합니다.", HttpStatus.SERVICE_UNAVAILABLE)
-        }
         val definition =
             try {
                 ledger.current(expoId, application.sessionId, observation.definition, persist)
@@ -160,7 +154,7 @@ class PreregisterCompanionPolicy(
             }
         // 대상별 정원 회차(#173)는 대기를 쓰지 않는다.
         val waitRoom =
-            if (waitlistIntake && waitlist.accepts(definition) && !definition.targeted) {
+            if (waitlist.accepts(definition) && !definition.targeted) {
                 ((definition.waitingCapacity ?: 0).toLong() - queued).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
             } else {
                 0

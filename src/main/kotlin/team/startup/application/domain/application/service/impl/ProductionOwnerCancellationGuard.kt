@@ -1,6 +1,5 @@
 package team.startup.application.domain.application.service.impl
 
-import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Component
 import org.springframework.transaction.annotation.Propagation
@@ -32,7 +31,6 @@ class ProductionOwnerCancellationGuard(
     private val statuses: AttendanceCancellationStatusGateway,
     private val participants: AdminCancellationParticipantGateway,
     private val programAttendances: AdminAttendanceGateway,
-    @Value("\${application.attendance.enabled:false}") private val attendanceEnabled: Boolean = false,
 ) : OwnerCancellationGuard {
     override fun recover(command: CancelOwnerApplicationCommand) {
         deliveries.lock(command).use {
@@ -119,16 +117,13 @@ class ProductionOwnerCancellationGuard(
 
     // #261: 관리자 프로그램 취소는 그 프로그램에 출석하지 않았으면 입장 여부와 취소 마감에 관계없이 허용한다. 입장자와 다른 프로그램
     // 출석자를 막는 Attendance 취소 보호는 걸지 않는다.
-    // ponytail: 출석 확인과 로컬 취소 사이의 스캔은 막지 못한다. 막아야 하면 Attendance에 프로그램 단위 보호를 둔다.
+    // 출석 확인과 로컬 취소 사이의 스캔은 막지 못한다. 막아야 하면 Attendance에 프로그램 단위 보호를 둔다.
     override fun acquireAdminProgram(
         command: CancelOwnerApplicationCommand,
         participantId: Long,
         programId: Long,
     ): OwnerCancellationGuard.Permit {
         require(command.type != OwnerApplicationType.PREREGISTER)
-        if (!attendanceEnabled) {
-            throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "출석 취소 전달이 활성화되지 않았습니다.")
-        }
         val status = participants.status(command.expoId, participantId)
         val type = ProgramSessionType.valueOf(command.type.name)
         val person = if (type == ProgramSessionType.TRAINING) status.linkedTraineeId else participantId
@@ -150,9 +145,6 @@ class ProductionOwnerCancellationGuard(
         prepare: () -> Pair<Long?, Instant>,
         acquire: (UUID) -> Unit,
     ): OwnerCancellationGuard.Permit {
-        if (!attendanceEnabled) {
-            throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "출석 취소 전달이 활성화되지 않았습니다.")
-        }
         val lock = deliveries.lock(command)
         var operationId: UUID? = null
         try {

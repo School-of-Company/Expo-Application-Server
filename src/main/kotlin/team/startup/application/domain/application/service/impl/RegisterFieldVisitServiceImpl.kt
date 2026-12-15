@@ -1,6 +1,5 @@
 package team.startup.application.domain.application.service.impl
 
-import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import org.springframework.transaction.support.TransactionTemplate
@@ -12,10 +11,10 @@ import team.startup.application.domain.application.repository.FieldVisitRegistra
 import team.startup.application.domain.application.repository.FieldVisitRequestRepository
 import team.startup.application.domain.application.repository.StoredFieldVisitRequest
 import team.startup.application.domain.application.service.RegisterFieldVisitService
+import team.startup.application.domain.application.time.ExpoProgramTime
 import java.security.MessageDigest
 import java.time.Clock
 import java.time.LocalDate
-import java.time.ZoneId
 import java.util.UUID
 
 @Service
@@ -24,8 +23,6 @@ class RegisterFieldVisitServiceImpl(
     private val visits: FieldVisitRegistrationRepository,
     private val requests: FieldVisitRequestRepository,
     private val transactions: TransactionTemplate,
-    @Value("\${application.registration.enabled:false}") private val enabled: Boolean,
-    @Value("\${application.field-visits.enabled:false}") private val fieldVisitsEnabled: Boolean = false,
     private val ledger: team.startup.application.domain.application.repository.PreregisterSessionRepository? = null,
     private val programs: team.startup.application.domain.application.repository.ProgramSessionApplicationRepository? = null,
     private val clock: Clock = Clock.systemUTC(),
@@ -34,9 +31,9 @@ class RegisterFieldVisitServiceImpl(
             .jacksonObjectMapper(),
 ) : RegisterFieldVisitService {
     override fun execute(command: FieldVisitCommand): FieldVisitReceipt {
-        if (!enabled || !fieldVisitsEnabled) throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE)
         val request = command.request
-        if (command.requestId.isBlank() || command.requestId.length > 100 || !request.personalInformationStatus ||
+        if (!request.personalInformationStatus) throw RegistrationRequestRejectedException("개인정보 수집에 동의해야 합니다.", "CONSENT_REQUIRED")
+        if (command.requestId.isBlank() || command.requestId.length > PREREGISTER_IDEMPOTENCY_KEY_MAX_LENGTH ||
             request.participantIds.size + request.newParticipants.size !in 1..5 ||
             request.participantIds.any { it <= 0 } || request.participantIds.distinct().size != request.participantIds.size ||
             request.newParticipants
@@ -44,35 +41,40 @@ class RegisterFieldVisitServiceImpl(
                 .distinct()
                 .size != request.newParticipants.size
         ) {
-            throw ResponseStatusException(HttpStatus.BAD_REQUEST)
+            throw RegistrationRequestRejectedException("방문일 신청 정보가 올바르지 않습니다. 참가자와 동행자 목록을 확인해 주세요.")
         }
         request.newParticipants.forEach {
             FieldVisitAnswers.assemble(null, it, mapper)
             if (it.occupation !in CompanionAnswers.occupations || it.region !in CompanionAnswers.regions ||
                 (it.occupation in setOf("TEACHER", "PRE_SERVICE_TEACHER") && it.school.isNullOrBlank())
             ) {
-                throw ResponseStatusException(HttpStatus.BAD_REQUEST)
+                throw RegistrationRequestRejectedException("신규 참가자의 직업·지역·학교 답변을 확인해 주세요.", "ANSWER_INVALID")
             }
         }
         val phone = gateway.participantSessionPhone(command.expoId.toString(), command.sessionId)
         val ownerHash = MessageDigest.getInstance("SHA-256").digest(phone.toByteArray()).joinToString("") { "%02x".format(it) }
         return requests.withLock(command.expoId, ownerHash) {
-            val party = gateway.managedParty(command.expoId, command.sessionId)
+            val party = gateway.managedParty(command.expoId, command.sessionId, phone)
             if (!party.participants.map { it.participantId }.containsAll(request.participantIds)) {
                 throw ResponseStatusException(HttpStatus.NOT_FOUND)
             }
             val expo = gateway.expoPeriod(command.expoId.toString())
-            val today = LocalDate.now(clock.withZone(ZoneId.of("Asia/Seoul")))
+            val today = LocalDate.now(clock.withZone(ExpoProgramTime.seoul))
             val period =
                 try {
                     LocalDate.parse(expo.startedDay) to LocalDate.parse(expo.finishedDay)
                 } catch (ex: java.time.format.DateTimeParseException) {
                     throw ResponseStatusException(HttpStatus.BAD_GATEWAY, "박람회 날짜 응답이 올바르지 않습니다.", ex)
                 }
+            // #418: 같은 키 재시도(이미 저장한 요청)는 OFF여도 마무리하고, 새 요청만 현장·동행자 기능으로 막는다.
+            if (!requests.exists(command.expoId, command.requestId)) {
+                expo.requireFeatures(ExpoFeature.FIELD_REGISTRATION)
+                if (request.newParticipants.isNotEmpty()) expo.requireFeatures(ExpoFeature.COMPANION_REGISTRATION)
+            }
             if (!requests.exists(command.expoId, command.requestId) &&
                 (today.isBefore(period.first) || today.isAfter(period.second))
             ) {
-                throw ResponseStatusException(HttpStatus.BAD_REQUEST, "박람회 등록 기간이 아닙니다.")
+                throw RegistrationRequestRejectedException("박람회 등록 기간이 아닙니다.", "REGISTRATION_NOT_OPEN")
             }
             if (!requests.exists(command.expoId, command.requestId)) {
                 transactions.execute {
@@ -115,7 +117,7 @@ class RegisterFieldVisitServiceImpl(
         requestId: String,
         ownerHash: String,
     ) {
-        requests.withLock(expoId, ownerHash) { finish(expoId, requestId, requests.recoverRequest(expoId, requestId, ownerHash)) }
+        requests.tryWithLock(expoId, ownerHash) { finish(expoId, requestId, requests.recoverRequest(expoId, requestId, ownerHash)) }
     }
 
     private fun finish(

@@ -137,11 +137,14 @@ class ProgramSessionApplicationTests {
                 "tb_program_session_history, tb_program_session_receipt, tb_program_session_application, " +
                 "tb_standard_program_application, tb_training_program_application, tb_training_application_version, " +
                 "tb_training_operation_receipt, tb_deleted_standard_program, tb_deleted_training_program, " +
-                "tb_preregister_application, tb_preregister_session_state RESTART IDENTITY",
+                "tb_preregister_application, tb_preregister_session_state, tb_field_visit_registration RESTART IDENTITY CASCADE",
         )
+        // 현장 방문이 언제나 켜져 있어 현장 신청은 오늘(테스트 시계 KST) 회차 확정이나 오늘 현장 방문을 본다.
+        // 회차는 오늘 시작해 2100년까지 이어진다.
         jdbc.update(
-            "INSERT INTO tb_preregister_session_state (expo_id, session_id, definition) VALUES (?, 1, '{\"startedAt\":\"2000-01-01T00:00:00Z\",\"endedAt\":\"2100-01-01T00:00:00Z\"}')",
+            "INSERT INTO tb_preregister_session_state (expo_id, session_id, definition) VALUES (?, 1, ?)",
             UUID.fromString(EXPO),
+            """{"startedAt":"${TODAY}T00:00:00+09:00","endedAt":"2100-01-01T00:00:00Z"}""",
         )
         jdbc.update(
             "INSERT INTO tb_preregister_application (expo_id, session_id, representative_id, participant_id, status) " +
@@ -161,6 +164,7 @@ class ProgramSessionApplicationTests {
         channels = null
         admissionCapacities = null
         promotionPolicy = null
+        featureEnabled = true
         promoteAccessStatus = 200
         closed = false
         expired = false
@@ -661,6 +665,64 @@ class ProgramSessionApplicationTests {
     }
 
     @Test
+    fun `program feature OFF or unreadable rejects new applications before local writes`() {
+        featureEnabled = false
+        val disabled = assertThrows(ResponseStatusException::class.java) { service.execute(command()) }
+        assertEquals(409, disabled.statusCode.value())
+        assertEquals("FEATURE_DISABLED", disabled.reason)
+        mvc
+            .perform(
+                post("/application/expos/$EXPO/program-sessions/STANDARD/1/applications")
+                    .with(csrf())
+                    .cookie(Cookie("PARTICIPANT_SESSION", "session"))
+                    .header("Idempotency-Key", "feature-off")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""{"participantId":1,"formVersion":1,"answers":{"101":"a"}}"""),
+            ).andExpect(status().isConflict)
+            .andExpect(jsonPath("$.code").value("FEATURE_DISABLED"))
+        featureEnabled = null
+        assertEquals(503, assertThrows(ResponseStatusException::class.java) { service.execute(command()) }.statusCode.value())
+        assertEquals(0L, count("tb_program_session_application"))
+        assertEquals(0L, count("tb_program_session_receipt"))
+        featureEnabled = true
+        service.execute(command())
+        assertEquals(1L, count("tb_program_session_application"))
+    }
+
+    @Test
+    fun `legacy internal HTTP checks the program feature too`() {
+        noPolicyProgram = 1
+        featureEnabled = false
+        for (path in listOf("standard", "training")) {
+            val person = if (path == "standard") "participant" else "trainee"
+            val category = if (path == "training") ",\"category\":\"CHOICE\"" else ""
+            mvc
+                .perform(
+                    post("/internal/$path-program-applications")
+                        .header("X-Internal-Token", "test-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""{"$person":{"id":2,"expoId":"$EXPO"},"programs":[{"id":1,"expoId":"$EXPO"$category}]}"""),
+                ).andExpect(status().isConflict)
+        }
+        assertEquals(0L, count("tb_standard_program_application"))
+        assertEquals(0L, count("tb_training_program_application"))
+    }
+
+    @Test
+    fun `cancellation under program feature OFF succeeds and does not promote the waiting applicant`() {
+        waitingCapacity = 1
+        val confirmed = service.execute(command())
+        val waiting = service.execute(command(participant = 2))
+        featureEnabled = false
+        cancel(confirmed.applicationId)
+        assertEquals("CANCELLED", status(confirmed.applicationId))
+        assertEquals("WAITING", status(waiting.applicationId))
+        featureEnabled = true
+        cancel(waiting.applicationId)
+        assertEquals("CANCELLED", status(waiting.applicationId))
+    }
+
+    @Test
     fun `legacy HTTP cannot bypass policy or overbook new application`() {
         for (path in listOf("standard", "training")) {
             val person = if (path == "standard") "participant" else "trainee"
@@ -794,9 +856,9 @@ class ProgramSessionApplicationTests {
                         runCatching { service.execute(command(participant = 2, type = type)) }.exceptionOrNull()
                             ?: Unit
                     }
-                val error = blocked.get(15, TimeUnit.SECONDS)
+                val error = blocked.get(25, TimeUnit.SECONDS)
                 assertTrue(error is ProgramApplicationConflictException && error.message.orEmpty().contains("재시도"), error.toString())
-                assertTrue(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started) < 10)
+                assertTrue(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started) < 20)
             } finally {
                 holder.rollback()
                 pool.shutdownNow()
@@ -812,6 +874,7 @@ class ProgramSessionApplicationTests {
         enableGuardianPolicy(3, 0)
         val request = guardianBatch(1, 2, type = type)
         val receipt = batchService.execute(request)
+        assertEquals(0, formCallsInTransaction.get())
         assertEquals(3, receipt.applications.size)
         assertTrue(receipt.applications.all { it.application.status == "CONFIRMED" && !it.reused })
         assertEquals(
@@ -1243,6 +1306,8 @@ class ProgramSessionApplicationTests {
                     try {
                         batchService.execute(guardianBatch(2, key = "race", reuse = true))
                         "added"
+                    } catch (_: ProgramApplicationConflictException) {
+                        "retry"
                     } catch (exception: ResponseStatusException) {
                         assertEquals(400, exception.statusCode.value())
                         "guardian-cancelled"
@@ -1479,9 +1544,10 @@ class ProgramSessionApplicationTests {
         // #261: 오전 회차 확정자도 오후 프로그램에 현장 신청한다. 사전 신청과 일행 화면의 사전 판정은 시간 겹침을 그대로 본다.
         capacity = 2
         admissionCapacities = "\"preRegistrationCapacity\":1,\"onsiteCapacity\":1$ONSITE_OPEN"
+        // 오늘 회차라 현장 신청 자격이 있고, 2030년 프로그램과는 시간이 겹치지 않는다.
         jdbc.update(
-            "UPDATE tb_preregister_session_state SET definition = " +
-                "'{\"startedAt\":\"2030-01-01T00:00:00Z\",\"endedAt\":\"2030-01-01T01:00:00Z\"}'",
+            "UPDATE tb_preregister_session_state SET definition = ?",
+            """{"startedAt":"${TODAY}T00:00:00+09:00","endedAt":"${TODAY}T01:00:00+09:00"}""",
         )
         assertEquals(
             "SESSION_TIME_MISMATCH",
@@ -2172,6 +2238,27 @@ class ProgramSessionApplicationTests {
     }
 
     @Test
+    fun `training feature OFF still lets a trainee drop one program but not add one`() {
+        groups = mapOf("2" to UUID.randomUUID().toString(), "3" to UUID.randomUUID().toString())
+        val first = service.execute(command(type = ProgramSessionType.TRAINING))
+        val second = service.execute(command(program = 2, key = "second", type = ProgramSessionType.TRAINING))
+        featureEnabled = false
+
+        fun replace(programs: String) =
+            mvc.perform(
+                put("/internal/training-program-applications/trainee/501")
+                    .header("X-Internal-Token", "test-token")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""{"trainee":{"id":501,"expoId":"$EXPO"},"programs":[$programs]}"""),
+            )
+        replace("""{"id":1,"expoId":"$EXPO","category":"CHOICE"},{"id":3,"expoId":"$EXPO","category":"CHOICE"}""")
+            .andExpect(status().isConflict)
+        replace("""{"id":1,"expoId":"$EXPO","category":"CHOICE"}""").andExpect(status().isNoContent)
+        assertEquals("CONFIRMED", status(first.applicationId))
+        assertEquals("CANCELLED", status(second.applicationId))
+    }
+
+    @Test
     fun `legacy training replacement cancellation automatically promotes under the same lock`() {
         waitingCapacity = 1
         service.execute(command(type = ProgramSessionType.TRAINING))
@@ -2480,6 +2567,196 @@ class ProgramSessionApplicationTests {
             0L,
             jdbc.queryForObject("SELECT count(*) FROM tb_program_session_event WHERE delivered_at IS NOT NULL", Long::class.java),
         )
+    }
+
+    @ParameterizedTest
+    @CsvSource("STANDARD", "TRAINING")
+    fun `session lock timeout returns HTTP conflict and the same key can retry`(typeName: String) {
+        val type = ProgramSessionType.valueOf(typeName)
+
+        fun request() =
+            post("/application/expos/$EXPO/program-sessions/$type/1/applications")
+                .with(csrf())
+                .cookie(Cookie("PARTICIPANT_SESSION", "session"))
+                .header("Idempotency-Key", "lock-timeout")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"participantId":1,"formVersion":1,"answers":{"101":"a"}}""")
+
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+            connection.autoCommit = false
+            connection.prepareStatement("SELECT pg_advisory_xact_lock(44, hashtext(?))").use {
+                it.setString(1, "$EXPO:$type:$GROUP")
+                it.execute()
+            }
+            mvc.perform(request()).andExpect(status().isConflict).andExpect(jsonPath("$.code").value("APPLICATION_CONFLICT"))
+            assertEquals(0L, count("tb_program_session_application"))
+            assertEquals(0L, count("tb_program_session_receipt"))
+            connection.rollback()
+        }
+        mvc.perform(request()).andExpect(status().isCreated).andExpect(jsonPath("$.status").value("CONFIRMED"))
+        assertEquals(1L, count("tb_program_session_application"))
+    }
+
+    @Test
+    fun `guardian cancellation fetches Expo before taking participant locks`() {
+        enableGuardianPolicy(3, 0)
+        val receipt = batchService.execute(guardianBatch(1))
+        val student =
+            receipt.applications
+                .single { it.application.participantId == 1L }
+                .application.applicationId
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        definitionGate = entered to release
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val cancellation = pool.submit { cancelGuardianStudent(student) }
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            transactions.executeWithoutResult {
+                assertTrue(context.getBean(ProgramSessionApplicationRepository::class.java).tryLockParticipant(1))
+            }
+            release.countDown()
+            cancellation.get(10, TimeUnit.SECONDS)
+        } finally {
+            release.countDown()
+            definitionGate = null
+            pool.shutdownNow()
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
+    fun `guardian batch participant lock timeout returns conflict and same key retries atomically`() {
+        enableGuardianPolicy(3, 0)
+        val request = guardianBatch(1, 2)
+
+        fun submit() =
+            mvc.perform(
+                post("/application/expos/$EXPO/program-sessions/STANDARD/1/application-batches")
+                    .with(csrf())
+                    .cookie(Cookie("PARTICIPANT_SESSION", "session"))
+                    .header("Idempotency-Key", request.idempotencyKey)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(mapper.writeValueAsString(request.request)),
+            )
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+            connection.autoCommit = false
+            connection.createStatement().use {
+                it.execute("SELECT pg_advisory_xact_lock(43, hashtext('1'))")
+            }
+            val pool = Executors.newSingleThreadExecutor()
+            try {
+                val attempt =
+                    pool.submit<Int> {
+                        submit()
+                            .andExpect(jsonPath("$.code").value("APPLICATION_CONFLICT"))
+                            .andReturn()
+                            .response.status
+                    }
+                assertEquals(409, attempt.get(22, TimeUnit.SECONDS))
+                assertEquals(0L, count("tb_program_guardian_batch"))
+                assertEquals(0L, count("tb_program_session_application"))
+            } finally {
+                connection.rollback()
+                pool.shutdownNow()
+                assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS))
+            }
+        }
+        submit().andExpect(status().isCreated)
+        assertEquals(3L, count("tb_program_session_application"))
+        assertEquals(1L, count("tb_program_guardian_batch"))
+    }
+
+    @Test
+    fun `scheduler skips Expo when settled sessions have no waiter or no free seat`() {
+        waitingCapacity = 1
+        var before = batchCalls.get()
+        reconcile(ProgramSessionType.TRAINING)
+        assertEquals(before + 1, batchCalls.get())
+        service.execute(command(type = ProgramSessionType.TRAINING))
+        before = batchCalls.get()
+        context.getBean(ProgramWaitlistScheduler::class.java).reconcile()
+        assertEquals(before, batchCalls.get())
+
+        service.execute(command(participant = 2, type = ProgramSessionType.TRAINING))
+        before = batchCalls.get()
+        context.getBean(ProgramWaitlistScheduler::class.java).reconcile()
+        assertEquals(before, batchCalls.get())
+        assertEquals(1L, count("tb_training_program_application"))
+        assertEquals(
+            1L,
+            jdbc.queryForObject("SELECT count(*) FROM tb_program_session_application WHERE status = 'WAITING'", Long::class.java),
+        )
+    }
+
+    @ParameterizedTest
+    @CsvSource("1", "2")
+    fun `internal reconciliation reads Expo for settled sessions without waiters`(seats: Int) {
+        capacity = seats
+        service.execute(command(type = ProgramSessionType.TRAINING))
+        val before = batchCalls.get()
+        reconcile(ProgramSessionType.TRAINING)
+        assertEquals(before + 1, batchCalls.get())
+        assertEquals(1L, count("tb_training_program_application"))
+    }
+
+    @ParameterizedTest
+    @CsvSource("false", "true")
+    fun `scheduler confirms pending policies even without waiters or free seats`(hasWaiter: Boolean) {
+        waitingCapacity = 1
+        service.execute(command(type = ProgramSessionType.TRAINING))
+        if (hasWaiter) service.execute(command(participant = 2, type = ProgramSessionType.TRAINING))
+        change(ProgramSessionType.TRAINING) { it.put("waitingCapacity", 2) }
+        assertEquals(
+            1,
+            jdbc.queryForObject("SELECT count(*) FROM tb_program_session_state WHERE pending_change_id IS NOT NULL", Int::class.java),
+        )
+        val before = batchCalls.get()
+        context.getBean(ProgramWaitlistScheduler::class.java).reconcile()
+        assertEquals(before + 1, batchCalls.get())
+        assertEquals(
+            0,
+            jdbc.queryForObject(
+                "SELECT count(*) FROM tb_program_session_state WHERE pending_change_id IS NOT NULL OR pending_definition IS NOT NULL",
+                Int::class.java,
+            ),
+        )
+        assertEquals(1L, count("tb_training_program_application"))
+    }
+
+    @Test
+    fun `session SQL failures other than lock timeout are not converted to HTTP conflict`() {
+        jdbc.execute(
+            "CREATE FUNCTION test_apply_sqlstate() RETURNS trigger LANGUAGE plpgsql AS " +
+                "$$ BEGIN RAISE EXCEPTION 'application failure' USING ERRCODE = '55000'; END; $$",
+        )
+        try {
+            jdbc.execute(
+                "CREATE TRIGGER test_apply_sqlstate BEFORE INSERT ON tb_program_session_application " +
+                    "FOR EACH ROW EXECUTE FUNCTION test_apply_sqlstate()",
+            )
+            val failure =
+                assertThrows(jakarta.servlet.ServletException::class.java) {
+                    mvc.perform(
+                        post("/application/expos/$EXPO/program-sessions/STANDARD/1/applications")
+                            .with(csrf())
+                            .cookie(Cookie("PARTICIPANT_SESSION", "session"))
+                            .header("Idempotency-Key", "other-sqlstate")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""{"participantId":1,"formVersion":1,"answers":{"101":"a"}}"""),
+                    )
+                }
+            val sql =
+                generateSequence(failure as Throwable?) {
+                    it.cause
+                }.filterIsInstance<org.springframework.jdbc.UncategorizedSQLException>().single()
+            assertEquals("55000", sql.sqlException?.sqlState)
+            assertEquals(0L, count("tb_program_session_application"))
+            assertEquals(0L, count("tb_standard_program_application"))
+        } finally {
+            jdbc.execute("DROP TRIGGER IF EXISTS test_apply_sqlstate ON tb_program_session_application")
+            jdbc.execute("DROP FUNCTION test_apply_sqlstate()")
+        }
     }
 
     @Test
@@ -3041,6 +3318,22 @@ class ProgramSessionApplicationTests {
                     .content("""{"mutations":[{"previous":$previous,"definition":$next}]}"""),
             ).andReturn()
             .response.status
+    }
+
+    // User FIELD 참가자를 오늘 유효한 현장 방문으로 맞춘다.
+    private fun fieldVisits() {
+        jdbc.update("DELETE FROM tb_field_visit_registration WHERE expo_id = ?", UUID.fromString(EXPO))
+        fieldIds.forEach { id ->
+            jdbc.update(
+                "INSERT INTO tb_field_visit_registration " +
+                    "(id,expo_id,participant_id,visit_date,status,generation,registered_at,delivery_pending) " +
+                    "VALUES (?,?,?,?::date,'ACTIVE',1,CURRENT_TIMESTAMP,false)",
+                UUID.randomUUID(),
+                UUID.fromString(EXPO),
+                id,
+                TODAY,
+            )
+        }
     }
 
     private fun addParticipant(id: Long) {
@@ -3663,6 +3956,7 @@ class ProgramSessionApplicationTests {
         admissionCapacities = "\"preRegistrationCapacity\":1,\"onsiteCapacity\":2$ONSITE_OPEN"
         managedIds = listOf(1, 2, 3, 4, 5)
         fieldIds = setOf(4, 5)
+        fieldVisits()
         addParticipant(3)
         service.execute(command())
         val waiting = service.execute(command(participant = 2))
@@ -3710,6 +4004,7 @@ class ProgramSessionApplicationTests {
         assertEquals(403, error.statusCode.value())
         managedIds = listOf(1, 2, 3, 4)
         fieldIds = setOf(3)
+        fieldVisits()
         // User가 사전 등록(PRE)으로 저장했지만 확정된 사전등록 원장이 없는 참가자는 현장 등록자가 아니다
         val notField = assertThrows(ResponseStatusException::class.java) { onsiteService.execute(command(participant = 4)) }
         assertEquals(403, notField.statusCode.value())
@@ -3719,6 +4014,7 @@ class ProgramSessionApplicationTests {
         capacity = 3
         managedIds = listOf(1, 2, 3)
         fieldIds = setOf(3)
+        fieldVisits()
         admissionCapacities = null
         assertThrows(ProgramApplicationConflictException::class.java) { onsiteService.execute(command(participant = 3)) }
         assertEquals(0L, count("tb_program_session_application"))
@@ -3730,6 +4026,7 @@ class ProgramSessionApplicationTests {
         admissionCapacities = "\"preRegistrationCapacity\":1,\"onsiteCapacity\":2$ONSITE_OPEN"
         managedIds = listOf(1, 2, 3)
         fieldIds = setOf(3)
+        fieldVisits()
         val path = "/application/expos/$EXPO/program-sessions/STANDARD/1/onsite-applications"
         val body = """{"participantId":3,"formVersion":1,"answers":{"101":"a"}}"""
         mvc
@@ -4787,8 +5084,9 @@ class ProgramSessionApplicationTests {
                     command: ApplyProgramSessionCommand,
                     definition: team.startup.application.domain.application.presentation.dto.ProgramSessionDefinition,
                     occupation: String?,
-                ) {
+                ): team.startup.application.domain.application.presentation.dto.ProgramFormSnapshot? {
                     if (guardianPolicy) throw ProgramApplicationConflictException("동반 정책은 배치 접수가 필요합니다.")
+                    return null
                 }
             }
 
@@ -4866,6 +5164,9 @@ class ProgramSessionApplicationTests {
     }
 
     companion object {
+        // reset()의 테스트 시계(2026-10-11T10:00:00Z)의 KST 날짜다.
+        private const val TODAY = "2026-10-11"
+
         private const val EXPO = "aaaaaaaa-0000-0000-0000-000000000043"
         private const val FORM = "00000000-0000-0000-0000-000000000001"
         private const val OWNER_CANCEL_PHONE = "0107000"
@@ -4881,6 +5182,8 @@ class ProgramSessionApplicationTests {
                 """{"id":"a","label":"First"},{"id":"b","label":"Second"}]}]"""
         private val linkCalls = AtomicInteger()
         private val linkRequests = ConcurrentLinkedQueue<String>()
+
+        @Volatile private var definitionGate: Pair<CountDownLatch, CountDownLatch>? = null
         private val batchCalls = AtomicInteger()
         private val lockChecks = AtomicInteger()
         private val formCallsInTransaction = AtomicInteger()
@@ -5115,6 +5418,10 @@ class ProgramSessionApplicationTests {
                             }
 
                             path.contains("standard-programs/") -> {
+                                definitionGate?.let { (entered, release) ->
+                                    entered.countDown()
+                                    check(release.await(15, TimeUnit.SECONDS))
+                                }
                                 val id = path.substringAfterLast('/').toLong()
                                 when {
                                     definitionConflict -> {
@@ -5189,6 +5496,9 @@ class ProgramSessionApplicationTests {
 
         @Volatile private var places: Map<String, String?> = emptyMap()
 
+        // #418: Expo가 항목마다 싣는 그 종류 프로그램 기능의 실효 값. null이면 필드를 빼 구형 Expo 응답을 흉내 낸다.
+        @Volatile private var featureEnabled: Boolean? = true
+
         @Volatile private var admissionCapacities: String? = null
 
         @Volatile private var promotionPolicy: String? = null
@@ -5222,6 +5532,7 @@ class ProgramSessionApplicationTests {
             val window = windows[type to id.toLong()] ?: (localStart.format(formatter) to localStart.plusHours(1).format(formatter))
             json.put("startedAt", window.first)
             json.put("endedAt", window.second)
+            featureEnabled?.let { json.put("featureEnabled", it) }
             if (noPolicyProgram == id.toLong() || noPolicyProgram == 0L) {
                 json.putNull("policy")
                 return json.toString()
@@ -5238,9 +5549,7 @@ class ProgramSessionApplicationTests {
         @DynamicPropertySource @JvmStatic
         fun properties(registry: DynamicPropertyRegistry) {
             registry.add("application.legacy-trainee-attribution.enabled") { true }
-            registry.add("application.program-sessions.enabled") { true }
             registry.add("application.program-sessions.reconcile-delay") { 3600000 }
-            registry.add("application.promotion-offers.enabled") { true }
             registry.add("application.promotion-offers.bootstrap-servers") { "127.0.0.1:9" }
             registry.add("application.promotion-offers.response-url") { "https://client.example/application/forms/{expoId}" }
             registry.add("application.promotion-offers.delay-ms") { 3600000 }

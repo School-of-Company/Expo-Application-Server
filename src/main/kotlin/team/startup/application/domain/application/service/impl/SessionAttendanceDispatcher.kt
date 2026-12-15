@@ -1,7 +1,6 @@
 package team.startup.application.domain.application.service.impl
 
 import org.slf4j.LoggerFactory
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.stereotype.Component
 import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
@@ -10,7 +9,6 @@ import team.startup.application.domain.application.repository.SessionAttendanceO
 import java.io.IOException
 
 @Component
-@ConditionalOnProperty(name = ["application.attendance.enabled"], havingValue = "true")
 class SessionAttendanceDispatcher(
     private val repository: SessionAttendanceOutboxRepository,
     private val gateway: SessionAttendanceGateway,

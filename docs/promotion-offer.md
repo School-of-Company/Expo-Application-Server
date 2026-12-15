@@ -54,8 +54,8 @@ V27 `tb_promotion_offer`가 좌석 확보다. V37은 공급자 접수 없이 실
 
 ## 설정과 배포
 
-- `APPLICATION_PROMOTION_OFFERS_ENABLED`(기본 false), `APPLICATION_PROMOTION_OFFERS_BOOTSTRAP_SERVERS`, `APPLICATION_PROMOTION_OFFERS_RESPONSE_URL`(https, `{expoId}` 치환, 예: Client `/application/forms/{expoId}`). 켜져 있으면 응답 URL이 없거나 https가 아닐 때 시작에 실패한다.
-- 꺼져 있으면 #144 이전처럼 자동 승급한다. 이미 만들어진 제안의 좌석 확보·수락·거절은 계속 동작하지만, 발행·만료·정리 스케줄러는 멈춘다. 켠 뒤에는 활성 제안이 남아 있는 동안 끄지 않는다.
+- `APPLICATION_PROMOTION_OFFERS_BOOTSTRAP_SERVERS`, `APPLICATION_PROMOTION_OFFERS_RESPONSE_URL`(https, `{expoId}` 치환, 예: Client `/application/forms/{expoId}`). 둘 다 언제나 필요하다. 없거나 응답 URL이 https가 아니면 시작에 실패한다.
+- env on/off(`APPLICATION_PROMOTION_OFFERS_ENABLED`)는 없앴다. 제안 방식은 언제나 켜져 있다. 박람회별 제안 문자 on/off는 Notification이 `AUTO_NOTIFICATION`으로 재확인하고, 수락은 `PRE_REGISTRATION`/프로그램 `featureEnabled`를 본다.
 - 배포 순서:
   1. 선행 작업 #125 → #143 병합
   2. V27을 포함한 Application을 기본값(false)으로 배포

@@ -15,23 +15,20 @@ import java.util.UUID
 // hard cutoffs. Night is not excluded from the 6 hours and cutoffs are never extended.
 @Component
 class PromotionOfferPolicy(
-    @Value("\${application.promotion-offers.enabled:false}") val enabled: Boolean,
     @Value("\${application.promotion-offers.response-url:}") private val responseUrl: String,
 ) {
     init {
-        if (enabled) {
-            val uri = runCatching { URI.create(responseUrl.replace("{expoId}", UUID(0, 0).toString())) }.getOrNull()
-            require(uri != null && uri.scheme == "https" && !uri.host.isNullOrBlank() && responseUrl.length <= 400) {
-                "APPLICATION_PROMOTION_OFFERS_RESPONSE_URL must be an https URL when offers are enabled"
-            }
+        val uri = runCatching { URI.create(responseUrl.replace("{expoId}", UUID(0, 0).toString())) }.getOrNull()
+        require(uri != null && uri.scheme == "https" && !uri.host.isNullOrBlank() && responseUrl.length <= 400) {
+            "APPLICATION_PROMOTION_OFFERS_RESPONSE_URL must be an https URL"
         }
     }
 
-    // Disabled keeps the pre-#144 automatic promotion; enabling requires the Notification offer consumer and Client page.
+    // Before the switch instant (00:00 KST the day before the session) promotion stays automatic.
     fun offerMode(
         sessionStart: Instant?,
         now: Instant,
-    ): Boolean = enabled && (sessionStart == null || !now.isBefore(switchAt(sessionStart)))
+    ): Boolean = sessionStart == null || !now.isBefore(switchAt(sessionStart))
 
     fun programStart(startedAt: String?): Instant? = startedAt?.let { runCatching { ExpoProgramTime.parse(it).toInstant() }.getOrNull() }
 
@@ -65,7 +62,7 @@ class PromotionOfferPolicy(
     fun responseUrl(expoId: UUID): String = responseUrl.replace("{expoId}", expoId.toString())
 
     companion object {
-        val KST: ZoneId = ZoneId.of("Asia/Seoul")
+        val KST: ZoneId = ExpoProgramTime.seoul
         val RESPONSE: Duration = Duration.ofHours(6)
         private val OPEN: LocalTime = LocalTime.of(9, 0)
         private val CLOSE: LocalTime = LocalTime.of(18, 0)

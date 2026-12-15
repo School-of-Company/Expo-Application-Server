@@ -1,13 +1,14 @@
 ---
 name: write-test
-description: Write new tests for code that has none — figure out the project's test runner and existing patterns, then cover the happy path, failure paths, and edges. Use when adding tests, or when a fix needs a regression test.
+description: Write new tests for code that has none — figure out the project's test runner and existing patterns, then cover the happy path, failure paths, and edges. Use when adding tests, or when a fix needs a test that proves it.
 allowed-tools: Bash, Read, Glob, Grep, Write, Edit
 ---
 
 # Write Tests
 
 For _running_ tests and diagnosing failures, use the `test` skill. This one is about writing tests that
-didn't exist yet.
+didn't exist yet. To write the test **before** the code, use `tdd`; to prove a claim before reporting it,
+`verification-before-completion`.
 
 ## Step 1 — Match the Project, Don't Impose a Style
 
@@ -32,8 +33,10 @@ Take the cases from the code's own branches, not from a template:
 2. **Every failure the code handles** — each `catch`, each error return, each validation rejection.
    Untested error paths are where bugs hide, because nobody runs them by hand
 3. **Boundaries** — empty, one, many; first and last; `null`/absent; the largest value that's allowed
-4. **The bug you just fixed** — a regression test that fails on the old code. If it passes without the
-   fix, it isn't testing the fix
+4. **The bug you just fixed** — a unit test of the logic that was wrong, which fails on the old code. If it
+   passes without the fix, it isn't testing the fix. If only a regression or integration test can reproduce
+   the bug, write it and run it while you work, then delete it before committing — the committed suite
+   stays unit tests of core business logic
 
 Skip tests that restate the framework (a getter returning what was set) — they cost maintenance and
 prove nothing.

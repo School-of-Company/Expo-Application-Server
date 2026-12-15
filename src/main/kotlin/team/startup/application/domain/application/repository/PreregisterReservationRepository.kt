@@ -44,49 +44,45 @@ internal fun PreregisterReservation.blocks(participantIds: Collection<Long>?): B
 class PreregisterReservationRepository(
     private val jdbc: JdbcTemplate,
     private val mapper: ObjectMapper,
-    @org.springframework.beans.factory.annotation.Value("\${application.field-visits.enabled:false}") private val fieldVisitsEnabled:
-        Boolean = false,
     private val fieldVisits: FieldVisitRegistrationRepository? = null,
 ) {
-    fun deliverCounts(send: (UUID, Long) -> Unit) {
-        val candidates =
-            jdbc.query(
-                "SELECT expo_id, participant_id FROM tb_preregister_count_outbox WHERE next_attempt_at <= CURRENT_TIMESTAMP " +
-                    "ORDER BY next_attempt_at LIMIT 100",
-                { rs, _ -> rs.getObject(1, UUID::class.java) to rs.getLong(2) },
-            )
-        for ((expoId, participantId) in candidates) {
-            jdbc.withDeliveryLock(39, "$expoId:$participantId") { scoped ->
-                val due =
-                    scoped.queryForObject(
-                        "SELECT EXISTS(SELECT 1 FROM tb_preregister_count_outbox WHERE expo_id = ? AND participant_id = ? " +
-                            "AND next_attempt_at <= CURRENT_TIMESTAMP)",
-                        Boolean::class.java,
-                        expoId,
-                        participantId,
-                    ) == true
-                if (!due) return@withDeliveryLock
-                val repository = PreregisterReservationRepository(scoped, mapper)
-                val deleted =
-                    scoped.queryForObject(
-                        "SELECT EXISTS(SELECT 1 FROM tb_preregister_deleted_expo WHERE expo_id = ?)",
-                        Boolean::class.java,
-                        expoId,
-                    ) == true
-                if (deleted) {
-                    repository.countDelivered(expoId, participantId)
-                    return@withDeliveryLock
-                }
-                try {
-                    send(expoId, participantId)
-                } catch (ex: org.springframework.web.server.ResponseStatusException) {
-                    repository.countRetry(expoId, participantId)
-                    return@withDeliveryLock
-                }
-                repository.countDelivered(expoId, participantId)
-            }
-        }
+    fun dueCounts(excludedExpos: Set<UUID> = emptySet()): List<Pair<UUID, Long>> {
+        val exclusion = if (excludedExpos.isEmpty()) "" else "AND expo_id NOT IN (${excludedExpos.joinToString { "?" }}) "
+        return jdbc.query(
+            "SELECT expo_id, participant_id FROM tb_preregister_count_outbox WHERE next_attempt_at <= CURRENT_TIMESTAMP " +
+                exclusion + "ORDER BY next_attempt_at LIMIT 100",
+            { rs, _ -> rs.getObject(1, UUID::class.java) to rs.getLong(2) },
+            *excludedExpos.toTypedArray(),
+        )
     }
+
+    fun countDue(
+        expoId: UUID,
+        participantId: Long,
+    ): Boolean =
+        jdbc.queryForObject(
+            "SELECT EXISTS(SELECT 1 FROM tb_preregister_count_outbox WHERE expo_id = ? AND participant_id = ? " +
+                "AND next_attempt_at <= CURRENT_TIMESTAMP)",
+            Boolean::class.java,
+            expoId,
+            participantId,
+        ) == true
+
+    fun expoDeleted(expoId: UUID): Boolean =
+        jdbc.queryForObject(
+            "SELECT EXISTS(SELECT 1 FROM tb_preregister_deleted_expo WHERE expo_id = ?)",
+            Boolean::class.java,
+            expoId,
+        ) == true
+
+    fun <T> withCountDeliveryLock(
+        expoId: UUID,
+        participantId: Long,
+        action: (PreregisterReservationRepository) -> T,
+    ): T? =
+        jdbc.withDeliveryLock(39, "$expoId:$participantId") { scoped ->
+            action(PreregisterReservationRepository(scoped, mapper))
+        }
 
     fun find(
         expoId: UUID,
@@ -164,7 +160,7 @@ class PreregisterReservationRepository(
         requireNotNull(
             jdbc.queryForObject(
                 "SELECT EXISTS(SELECT 1 FROM tb_preregister_reservation WHERE expo_id = ? AND session_id = ? " +
-                    "AND regexp_replace(user_request::jsonb ->> 'phoneNumber', '[^0-9]', '', 'g') = ? AND state IN ('RESERVED', 'WAITING'))",
+                    "AND ${reservationPhoneSql()} = ? AND state IN ('RESERVED', 'WAITING'))",
                 Boolean::class.java,
                 expoId,
                 sessionId,
@@ -190,8 +186,8 @@ class PreregisterReservationRepository(
             .query(
                 "SELECT r.* FROM tb_preregister_reservation r JOIN tb_preregister_session_state st " +
                     "ON st.expo_id = r.expo_id AND st.session_id = r.session_id WHERE r.expo_id = ? AND r.session_id <> ? " +
-                    "AND regexp_replace(r.user_request::jsonb ->> 'phoneNumber', '[^0-9]', '', 'g') = ? " +
-                    "AND r.state IN (${states.joinToString { "'$it'" }}) AND r.companion_representative_id IS NULL " +
+                    "AND ${reservationPhoneSql("r.")} = ? " +
+                    "AND r.state IN (${states.joinToString { "?" }}) AND r.companion_representative_id IS NULL " +
                     "AND (st.definition::jsonb ->> 'closed')::boolean = FALSE " +
                     "AND (st.definition::jsonb ->> 'startedAt')::timestamptz > ? " +
                     "AND (st.definition::jsonb ->> 'startedAt')::timestamptz < ? " +
@@ -200,6 +196,7 @@ class PreregisterReservationRepository(
                 expoId,
                 sessionId,
                 phone,
+                *states.toTypedArray(),
                 java.sql.Timestamp.from(now),
                 java.sql.Timestamp.from(window.endedAt),
                 java.sql.Timestamp.from(window.startedAt),
@@ -216,7 +213,7 @@ class PreregisterReservationRepository(
             "SELECT a.participant_id FROM tb_preregister_application a JOIN tb_preregister_reservation r " +
                 "ON r.expo_id = a.expo_id AND r.request_id = a.reservation_request_id JOIN tb_preregister_session_state st " +
                 "ON st.expo_id = a.expo_id AND st.session_id = a.session_id WHERE a.expo_id = ? AND a.session_id <> ? " +
-                "AND a.status = 'CONFIRMED' AND regexp_replace(r.user_request::jsonb ->> 'phoneNumber', '[^0-9]', '', 'g') = ? " +
+                "AND a.status = 'CONFIRMED' AND ${reservationPhoneSql("r.")} = ? " +
                 "AND (st.definition::jsonb ->> 'startedAt')::timestamptz < ? " +
                 "AND ? < (st.definition::jsonb ->> 'endedAt')::timestamptz",
             { rs, _ -> rs.getLong(1) },
@@ -330,7 +327,7 @@ class PreregisterReservationRepository(
                 "AND a.participant_id <> a.representative_id AND a.status = 'CANCELLED' " +
                 "AND NOT EXISTS(SELECT 1 FROM tb_preregister_application b WHERE b.expo_id = a.expo_id " +
                 "AND b.participant_id = a.participant_id AND b.status <> 'CANCELLED') " +
-                "AND NOT EXISTS(SELECT 1 FROM tb_program_session_application p WHERE p.expo_id::text = a.expo_id::text " +
+                "AND NOT EXISTS(SELECT 1 FROM tb_program_session_application p WHERE p.expo_id = a.expo_id " +
                 "AND p.participant_id = a.participant_id AND p.status <> 'CANCELLED') " +
                 "AND NOT EXISTS(SELECT 1 FROM tb_standard_program_application s WHERE s.participant_id = a.participant_id) " +
                 "AND NOT EXISTS(SELECT 1 FROM tb_field_visit_registration f WHERE f.expo_id=a.expo_id " +
@@ -359,7 +356,7 @@ class PreregisterReservationRepository(
                 "ON r.expo_id = a.expo_id AND r.request_id = a.reservation_request_id LEFT JOIN tb_preregister_session_state st " +
                 "ON st.expo_id = a.expo_id AND st.session_id = a.session_id " +
                 "WHERE a.expo_id = ? AND a.participant_id = a.representative_id " +
-                "AND regexp_replace(r.user_request::jsonb ->> 'phoneNumber', '[^0-9]', '', 'g') = ?",
+                "AND ${reservationPhoneSql("r.")} = ?",
             Boolean::class.javaObjectType,
             day,
             expoId,
@@ -382,8 +379,17 @@ class PreregisterReservationRepository(
                 expoId,
                 representativeId,
             )
-        if (fieldVisitsEnabled) return requireNotNull(fieldVisits).activeParticipantIds(expoId, partyIds + ledger).size
-        return (partyIds.toSet() + ledger - cancelledCompanions(expoId, representativeId).toSet()).size
+        // 처리 중·대기 중인 회차 추가로 돌아오는 동행자는 [cancelledCompanions]처럼 현재 인원으로 센다. 동시 동행자 추가가 6명을 만들지 않게 한다.
+        val returning =
+            jdbc.query(
+                "SELECT DISTINCT jsonb_array_elements_text(result::jsonb -> 'participantIds')::bigint FROM tb_preregister_reservation " +
+                    "WHERE expo_id = ? AND session_addition AND state IN ('RESERVED', 'WAITING') " +
+                    "AND (result::jsonb ->> 'participantId')::bigint = ?",
+                { rs, _ -> rs.getLong(1) },
+                expoId,
+                representativeId,
+            )
+        return (requireNotNull(fieldVisits).activeParticipantIds(expoId, partyIds + ledger) + returning).size
     }
 
     /** 같은 전화번호(숫자만)로 이미 저장된 대표자 일행의 취소된 동행자. 대표자 재신청에서 쓴다. */
@@ -396,7 +402,7 @@ class PreregisterReservationRepository(
                 "AND a.participant_id <> a.representative_id AND a.representative_id IN (" +
                 "SELECT (r.result::jsonb ->> 'participantId')::bigint FROM tb_preregister_reservation r WHERE r.expo_id = a.expo_id " +
                 "AND r.state = 'COMPLETED' AND r.companion_representative_id IS NULL " +
-                "AND regexp_replace(r.user_request::jsonb ->> 'phoneNumber', '[^0-9]', '', 'g') = ?) " +
+                "AND ${reservationPhoneSql("r.")} = ?) " +
                 "AND NOT EXISTS(SELECT 1 FROM tb_preregister_application b WHERE b.expo_id = a.expo_id " +
                 "AND b.participant_id = a.participant_id AND b.status <> 'CANCELLED') " +
                 "AND NOT EXISTS(SELECT 1 FROM tb_field_visit_registration f WHERE f.expo_id=a.expo_id " +
@@ -420,7 +426,7 @@ class PreregisterReservationRepository(
             jdbc.query(
                 "SELECT DISTINCT (r.result::jsonb ->> 'participantId')::bigint FROM tb_preregister_reservation r WHERE r.expo_id = ? " +
                     "AND r.state = 'COMPLETED' AND r.companion_representative_id IS NULL AND NOT r.session_addition " +
-                    "AND regexp_replace(r.user_request::jsonb ->> 'phoneNumber', '[^0-9]', '', 'g') = ?",
+                    "AND ${reservationPhoneSql("r.")} = ?",
                 { rs, _ -> rs.getLong(1) },
                 expoId,
                 phone,
@@ -448,7 +454,7 @@ class PreregisterReservationRepository(
                         "OR EXISTS(SELECT 1 FROM tb_standard_program_application s " +
                         "WHERE s.participant_id IN (SELECT jsonb_array_elements_text(?::jsonb)::bigint)) " +
                         "OR EXISTS(SELECT 1 FROM tb_preregister_reservation r WHERE r.expo_id = ? AND r.request_id <> ? " +
-                        "AND regexp_replace(r.user_request::jsonb ->> 'phoneNumber', '[^0-9]', '', 'g') = ? " +
+                        "AND ${reservationPhoneSql("r.")} = ? " +
                         "AND (r.state = 'RESERVED' OR (r.state = 'WAITING' AND EXISTS(SELECT 1 FROM tb_preregister_session_state st " +
                         "WHERE st.expo_id = r.expo_id AND st.session_id = r.session_id " +
                         "AND (st.definition::jsonb ->> 'startedAt')::timestamptz > ?))))",
@@ -556,7 +562,7 @@ class PreregisterReservationRepository(
         )
 
     // Only open, not yet started sessions whose queue head fits the stored free seats can promote; the rest never need remote calls.
-    // ponytail: sessions after the PRE form end still match until they start; they cost one Form call per sweep.
+    // sessions after the PRE form end still match until they start; they cost one Form call per sweep.
     fun promotableSessions(now: java.time.Instant): List<Pair<UUID, Long>> =
         jdbc.query(
             "SELECT r.expo_id, r.session_id FROM tb_preregister_reservation r JOIN tb_preregister_session_state st " +
@@ -586,7 +592,7 @@ class PreregisterReservationRepository(
     ): List<PreregisterReservation> =
         jdbc.query(
             "SELECT * FROM tb_preregister_reservation WHERE expo_id = ? " +
-                "AND regexp_replace(user_request::jsonb ->> 'phoneNumber', '[^0-9]', '', 'g') = ? " +
+                "AND ${reservationPhoneSql()} = ? " +
                 "AND queue_seq IS NOT NULL AND state IN ('WAITING', 'RESERVED') ORDER BY queue_seq DESC",
             { rs, _ -> reservation(rs) },
             expoId,
@@ -601,7 +607,7 @@ class PreregisterReservationRepository(
     ): List<PreregisterReservation> =
         jdbc.query(
             "SELECT * FROM tb_preregister_reservation WHERE expo_id = ? " +
-                "AND regexp_replace(user_request::jsonb ->> 'phoneNumber', '[^0-9]', '', 'g') = ? " +
+                "AND ${reservationPhoneSql()} = ? " +
                 "AND ((queue_seq IS NOT NULL AND state IN ('WAITING', 'RESERVED')) " +
                 "OR (state = 'RESERVED' AND NOT session_addition AND companion_representative_id IS NULL)) " +
                 "ORDER BY queue_seq DESC NULLS LAST, session_id DESC",
@@ -612,7 +618,8 @@ class PreregisterReservationRepository(
 
     fun promote(reservation: PreregisterReservation): Boolean =
         jdbc.update(
-            "UPDATE tb_preregister_reservation SET state = 'RESERVED', attempts = 0, next_attempt_at = CURRENT_TIMESTAMP " +
+            "UPDATE tb_preregister_reservation SET state = 'RESERVED', attempts = 0, next_attempt_at = CURRENT_TIMESTAMP, " +
+                "retry_window_started_at = clock_timestamp(), retry_window_attempts = 0 " +
                 "WHERE expo_id = ? AND request_id = ? AND state = 'WAITING'",
             reservation.expoId,
             reservation.requestId,
@@ -687,7 +694,7 @@ class PreregisterReservationRepository(
         requireNotNull(
             jdbc.queryForObject(
                 "SELECT EXISTS(SELECT 1 FROM tb_preregister_reservation r WHERE r.expo_id = ? " +
-                    "AND regexp_replace(r.user_request::jsonb ->> 'phoneNumber', '[^0-9]', '', 'g') = ? " +
+                    "AND ${reservationPhoneSql("r.")} = ? " +
                     "AND (r.state = 'RESERVED' OR (r.state = 'WAITING' AND EXISTS(SELECT 1 FROM tb_preregister_session_state st " +
                     "WHERE st.expo_id = r.expo_id AND st.session_id = r.session_id " +
                     "AND (st.definition::jsonb ->> 'startedAt')::timestamptz > ?)) " +
@@ -798,3 +805,7 @@ class PreregisterReservationRepository(
         )
     }
 }
+
+internal fun normalizedPhoneSql(value: String): String = "regexp_replace($value, '[^0-9]', '', 'g')"
+
+internal fun reservationPhoneSql(alias: String = ""): String = normalizedPhoneSql("${alias}user_request::jsonb ->> 'phoneNumber'")

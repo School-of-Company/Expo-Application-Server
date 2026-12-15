@@ -24,6 +24,7 @@ import team.startup.application.domain.application.service.RegisterStandardPreSe
 import team.startup.application.domain.application.service.RegisterTraineeFieldService
 import team.startup.application.domain.application.service.RegisterTraineePreService
 import team.startup.application.domain.application.service.RegistrationCommand
+import team.startup.application.domain.application.service.impl.ExpoFeature
 import team.startup.application.domain.application.service.impl.OccupationNotOpenException
 import team.startup.application.domain.application.service.impl.ParticipantSessionException
 import team.startup.application.domain.application.service.impl.RegistrationWorkflow
@@ -34,7 +35,8 @@ data class RegistrationRequest(
     @field:NotBlank @field:Size(max = 10) @field:Schema(description = "참가자 이름", example = "홍길동") val name: String,
     @field:NotBlank @field:Size(max = 15) @field:Schema(description = "입력 전화번호. 인증 대상 행사는 세션의 검증 번호를 사용", example = "01000000000")
     val phoneNumber: String,
-    @field:NotBlank @field:Schema(description = "문항 제목을 키로 한 JSON 문자열", example = "{}") val informationJson: String,
+    @field:NotBlank @field:Size(max = 65536)
+    @field:Schema(description = "문항 제목을 키로 한 JSON 문자열", example = "{}") val informationJson: String,
     @field:Schema(description = "개인정보 동의 여부", example = "true") val personalInformationStatus: Boolean,
     @field:Size(max = 15) @field:Schema(description = "연수자 등록에 사용하는 선택 값", example = "TRAINING-1")
     val trainingId: String? = null,
@@ -43,7 +45,7 @@ data class RegistrationRequest(
 )
 
 // #238: 서비스의 409 사유 문구 -> (code, 화면 문구). 다른 사람의 개인정보는 싣지 않는다.
-// ponytail: 사유 문구를 키로 쓴다. 문구가 바뀌면 CONFLICT로 떨어지므로 PreregisterRegistrationHttpTests가 code를 단언한다.
+// 사유 문구를 키로 쓴다. 문구가 바뀌면 CONFLICT로 떨어지므로 PreregisterRegistrationHttpTests가 code를 단언한다.
 private val conflictCodes =
     run {
         val pending = "REQUEST_PENDING" to "이전 신청을 확인하는 중입니다. 나의 신청 현황을 확인하거나 행사 담당자에게 문의해 주세요."
@@ -68,6 +70,7 @@ private val conflictCodes =
             "삭제된 박람회입니다." to ("EXPO_DELETED" to "삭제된 박람회입니다."),
             RegistrationWorkflow.PREREGISTERED_TODAY to
                 ("ALREADY_PREREGISTERED_TODAY" to "이미 사전등록하셨습니다. 받으신 QR로 입장해 주세요."),
+            ExpoFeature.DISABLED to (ExpoFeature.DISABLED to "지금은 이 박람회에서 이용할 수 없는 기능입니다."),
             "FIELD_VISIT_SELECTION_REQUIRED" to
                 ("FIELD_VISIT_SELECTION_REQUIRED" to "방문일 등록 화면에서 기존 참가자를 선택하거나 새 동행자를 추가해 주세요."),
         )
@@ -79,7 +82,6 @@ class RegistrationController(
     private val standardPreService: RegisterStandardPreService,
     private val traineeFieldService: RegisterTraineeFieldService,
     private val standardFieldService: RegisterStandardFieldService,
-    @Value("\${application.registration.enabled:false}") private val enabled: Boolean,
     @Value("\${application.owner.session-cookie-name:PARTICIPANT_SESSION}") private val sessionCookieName: String = "PARTICIPANT_SESSION",
 ) {
     @ExceptionHandler(ParticipantSessionException::class)
@@ -96,12 +98,13 @@ class RegistrationController(
     fun withdrawn(): ResponseEntity<Map<String, Any>> =
         ResponseEntity.status(HttpStatus.CONFLICT).body(mapOf("status" to 409, "code" to "WAITLIST_WITHDRAWN"))
 
-    // #238: 409 사유별 code와 화면 문구를 싣는다. 409가 아니면 ResponseStatusExceptionResolver와 같이 sendError로 기본 오류 응답에 맡긴다.
+    // #390: 400은 참가자에게 공개 가능한 사유만, 409는 기존 계약대로 반환한다.
     @ExceptionHandler(ResponseStatusException::class)
     fun conflict(
         ex: ResponseStatusException,
         response: HttpServletResponse,
     ): ResponseEntity<Map<String, Any>>? {
+        if (ex.statusCode.value() == 400) return registrationBadRequest(ex)
         if (ex.statusCode.value() != 409) {
             response.sendError(ex.statusCode.value(), ex.reason)
             return null
@@ -217,7 +220,6 @@ class RegistrationController(
         httpRequest: HttpServletRequest,
         execute: (RegistrationCommand) -> Any?,
     ): ResponseEntity<Any> {
-        if (!enabled) throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "박람회 등록이 비활성화되었습니다.")
         val session =
             httpRequest.cookies
                 .orEmpty()

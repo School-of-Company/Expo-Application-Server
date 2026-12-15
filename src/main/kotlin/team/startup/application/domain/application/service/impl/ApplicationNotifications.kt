@@ -10,18 +10,17 @@ import java.util.UUID
 
 /**
  * #308: 신청 결과 문자(Notification #110)를 상태 변경과 같은 트랜잭션에서 outbox에 쌓는다.
- * 꺼져 있거나 허용 박람회가 아니면 아무것도 쌓지 않아 과거 이력이 나중에 발송 대상이 되지 않는다.
- * 문자 실패는 이 행의 발행에만 영향을 주고 신청·취소를 되돌리지 않는다. 실제 상태 전이의 성공 지점에서만 부른다.
+ * 허용 박람회(expo-ids, 비면 전체)가 아니면 아무것도 쌓지 않아 과거 이력이 나중에 발송 대상이 되지 않는다.
+ * 박람회별 AUTO_NOTIFICATION은 Notification이 발송 직전에 다시 확인한다. 문자 실패는 이 행의 발행에만 영향을 주고 신청·취소를 되돌리지 않는다. 실제 상태 전이의 성공 지점에서만 부른다.
  */
 @Component
 class ApplicationNotifications(
     private val repository: ApplicationNotificationRepository,
-    @Value("\${application.notifications.enabled:false}") private val enabled: Boolean,
     @Value("\${application.notifications.expo-ids:}") expoIds: List<String>,
 ) {
     private val allowed: Set<UUID> = expoIds.filter { it.isNotBlank() }.map { UUID.fromString(it.trim()) }.toSet()
 
-    private fun on(expoId: UUID): Boolean = enabled && (allowed.isEmpty() || expoId in allowed)
+    private fun on(expoId: UUID): Boolean = allowed.isEmpty() || expoId in allowed
 
     // 새 신청 결과. 승급(WAITING→CONFIRMED)은 기존 승급 문자이므로 부르지 않는다.
     @Transactional(propagation = Propagation.MANDATORY)

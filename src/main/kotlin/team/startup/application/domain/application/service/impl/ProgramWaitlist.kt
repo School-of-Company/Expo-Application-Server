@@ -6,7 +6,6 @@ import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Component
 import org.springframework.web.server.ResponseStatusException
 import team.startup.application.domain.application.entity.StandardProgramApplication
-import team.startup.application.domain.application.entity.TrainingProgramApplication
 import team.startup.application.domain.application.presentation.dto.ApplicationActorType
 import team.startup.application.domain.application.presentation.dto.ProgramSessionDefinition
 import team.startup.application.domain.application.presentation.dto.ProgramSessionType
@@ -65,6 +64,12 @@ class ProgramWaitlist(
         val policy = definition.policy ?: return
         offers.capProgram(definition, minOf(policy.applicationEndedAt, policy.promotionEndedAt))
         if (!policy.autoPromotionOpen(now)) return
+        // #418: 기능 OFF(또는 확인 불가)인 프로그램은 대기·정원을 그대로 두고 새 승급·제안을 만들지 않는다. 취소로 빈 자리도 우회하지 않는다.
+        if (definition.featureEnabled == false) return
+        if (definition.featureEnabled == null) {
+            defer(definition, "FEATURE_UNKNOWN")
+            return
+        }
         if (isDeleted(definition)) return
         if (offerPolicy.offerMode(offerPolicy.programStart(definition.startedAt), now)) return offer(definition, now)
         // shortcut: 승급당 최대 10명으로 원격 호출 잠금을 제한한다. 일괄 연결 API가 제공되면 교체한다.
@@ -100,9 +105,7 @@ class ProgramWaitlist(
                 val promotionTime = now()
                 if (!policy.autoPromotionOpen(promotionTime)) return
                 if (traineeId != null) {
-                    operations.lockVersion(traineeId)
-                    trainings.saveAndFlush(TrainingProgramApplication(traineeId = traineeId, trainingProgramId = definition.id))
-                    operations.incrementVersion(traineeId)
+                    confirmTrainingProgram(operations, trainings, traineeId, definition.id)
                 } else {
                     standards.saveAndFlush(
                         StandardProgramApplication(participantId = entry.participantId, standardProgramId = definition.id),
@@ -225,9 +228,7 @@ class ProgramWaitlist(
         // User/Expo calls above can cross the final deadline; a manual confirmation never lands after it.
         if (offerId == null) policy.manualPromotionBlock(now())?.let { return it }
         if (traineeId != null) {
-            operations.lockVersion(traineeId)
-            trainings.saveAndFlush(TrainingProgramApplication(traineeId = traineeId, trainingProgramId = definition.id))
-            operations.incrementVersion(traineeId)
+            confirmTrainingProgram(operations, trainings, traineeId, definition.id)
         } else {
             standards.saveAndFlush(StandardProgramApplication(participantId = entry.participantId, standardProgramId = definition.id))
         }

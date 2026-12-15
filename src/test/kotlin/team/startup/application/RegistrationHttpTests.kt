@@ -27,6 +27,7 @@ import org.springframework.web.server.ResponseStatusException
 import org.testcontainers.junit.jupiter.Container
 import org.testcontainers.junit.jupiter.Testcontainers
 import org.testcontainers.postgresql.PostgreSQLContainer
+import team.startup.application.domain.application.service.impl.ExpoFeature
 import team.startup.application.domain.application.service.impl.ExpoPeriod
 import team.startup.application.domain.application.service.impl.ParticipantRegistration
 import team.startup.application.domain.application.service.impl.ParticipantRegistrationResult
@@ -36,6 +37,7 @@ import team.startup.application.domain.application.service.impl.RegistrationFiel
 import team.startup.application.domain.application.service.impl.RegistrationForm
 import team.startup.application.domain.application.service.impl.RegistrationGateway
 import team.startup.application.domain.application.service.impl.RegistrationQuestion
+import team.startup.application.domain.application.service.impl.requireFeatures
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.ObjectMapper
 import java.net.InetSocketAddress
@@ -47,11 +49,78 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 @SpringBootTest(
-    properties = ["eureka.client.enabled=false", "application.registration.enabled=true", "management.health.redis.enabled=false"],
+    properties = ["eureka.client.enabled=false", "management.health.redis.enabled=false"],
 )
 @AutoConfigureMockMvc
 @Testcontainers
 class RegistrationHttpTests {
+    @Test
+    fun `폼 없는 현장 등록은 65536자 답변을 원문 그대로 저장한다`() {
+        val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
+        val answers = mapper.writeValueAsString(mapOf("문항" to "가".repeat(65527)))
+        assertEquals(65536, answers.length)
+        `when`(gateway.expoPeriod(EXPO_2)).thenReturn(ExpoPeriod(today.toString(), today.toString()))
+        val registration =
+            ParticipantRegistration(EXPO_2, "홍길동", "01012345678", answers, true, "FIELD", "training-1", null, null, "limit", null, null)
+        `when`(gateway.participant("TRAINEE", registration)).thenReturn(ParticipantRegistrationResult(7, "01012345678"))
+        mockMvc
+            .perform(
+                post("/application/field/$EXPO_2")
+                    .header("Idempotency-Key", "limit")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(body(answers, "training-1")),
+            ).andExpect(status().isCreated)
+        verify(gateway).participant("TRAINEE", registration)
+    }
+
+    @Test
+    fun `네 등록 경로는 65536자를 넘는 답변을 외부 호출 전에 거절한다`() {
+        val answers = mapper.writeValueAsString(mapOf("문항" to "가".repeat(65528)))
+        listOf("/application", "/application/pre-standard", "/application/field", "/application/field/standard").forEach { path ->
+            mockMvc
+                .perform(post("$path/$EXPO_1").contentType(MediaType.APPLICATION_JSON).content(body(answers, "training-1")))
+                .andExpect(status().isBadRequest)
+        }
+        org.mockito.Mockito.verifyNoInteractions(gateway)
+    }
+
+    @Test
+    fun `기존 폼 제목에 없는 답변은 User 저장 전에 거절한다`() {
+        val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
+        `when`(gateway.expoPeriod(EXPO_1)).thenReturn(ExpoPeriod(today.toString(), today.toString()))
+        `when`(gateway.form(EXPO_1, "TRAINEE", "FIELD", false)).thenReturn(
+            registrationForm("2020-01-01T00:00:00Z", "2020-01-02T00:00:00Z", listOf(field(3, "학교", "SCHOOL"))),
+        )
+        mockMvc
+            .perform(
+                post("/application/field/$EXPO_1")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(body("""{"미지정":"답변"}""", "training-1")),
+            ).andExpect(status().isBadRequest)
+            .andExpect(jsonPath("$.code").value("ANSWER_INVALID"))
+        verify(gateway).expoPeriod(EXPO_1)
+        verify(gateway).form(EXPO_1, "TRAINEE", "FIELD", false)
+        verifyNoMoreInteractions(gateway)
+    }
+
+    @Test
+    fun `세 등록 경로는 동의 거절 사유를 400 본문에 반환한다`() {
+        listOf("/application", "/application/pre-standard", "/application/field").forEach { path ->
+            mockMvc
+                .perform(
+                    post("$path/$EXPO_1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                            body("{}", "training-1").replace("\"personalInformationStatus\":true", "\"personalInformationStatus\":false"),
+                        ),
+                ).andExpect(status().isBadRequest)
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.code").value("CONSENT_REQUIRED"))
+                .andExpect(jsonPath("$.message").value("개인정보 수집에 동의해야 합니다."))
+        }
+        org.mockito.Mockito.verifyNoInteractions(gateway)
+    }
+
     @Autowired private lateinit var mockMvc: MockMvc
 
     @Autowired private lateinit var mapper: ObjectMapper
@@ -214,6 +283,9 @@ class RegistrationHttpTests {
             mockMvc
                 .perform(post("/application/pre-standard/$EXPO_4").contentType(MediaType.APPLICATION_JSON).content(body("{}")))
                 .andExpect(status().isBadRequest)
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.code").value("REGISTRATION_NOT_OPEN"))
+                .andExpect(jsonPath("$.message").value("사전 등록 기간이 아닙니다."))
         }
         verify(gateway, org.mockito.Mockito.times(2)).expoPeriod(EXPO_4)
         verifyNoMoreInteractions(gateway)
@@ -274,24 +346,27 @@ class RegistrationHttpTests {
         verify(gateway, org.mockito.Mockito.never()).countStandard(EXPO_2, 7)
     }
 
+    // 일반 현장 등록 구 경로가 409로 막혀 아래 다섯 검사는 같은 처리를 타는 현장 연수자 경로로 옮겼다.
     @Test
     fun `대표자의 잘못된 직업 값은 User 호출 전에 거절한다`() {
         val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
         `when`(gateway.expoPeriod(EXPO_1)).thenReturn(ExpoPeriod(today.toString(), today.toString()))
-        `when`(gateway.form(EXPO_1, "STANDARD", "FIELD", false)).thenReturn(
+        `when`(gateway.form(EXPO_1, "TRAINEE", "FIELD", false)).thenReturn(
             registrationForm("2020-01-01T00:00:00Z", "2020-01-02T00:00:00Z", listOf(field(1, "직업", "OCCUPATION"))),
         )
         val invalid = listOf("\"MIDDLE_HIGH_SCHOOL_STUDENT\"", "\"UNKNOWN\"", "\" GENERAL \"", "123", "[]", "{}")
         for (occupation in invalid) {
             mockMvc
                 .perform(
-                    post("/application/field/standard/$EXPO_1")
+                    post("/application/field/$EXPO_1")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(body("{\"직업\":$occupation}")),
+                        .content(body("{\"직업\":$occupation}", "training-1")),
                 ).andExpect(status().isBadRequest)
+                .andExpect(jsonPath("$.code").value("ANSWER_INVALID"))
+                .andExpect(jsonPath("$.message").value("직업 답변이 올바르지 않습니다."))
         }
         verify(gateway, org.mockito.Mockito.times(invalid.size)).expoPeriod(EXPO_1)
-        verify(gateway, org.mockito.Mockito.times(invalid.size)).form(EXPO_1, "STANDARD", "FIELD", false)
+        verify(gateway, org.mockito.Mockito.times(invalid.size)).form(EXPO_1, "TRAINEE", "FIELD", false)
         verifyNoMoreInteractions(gateway)
     }
 
@@ -304,7 +379,7 @@ class RegistrationHttpTests {
                 RegistrationQuestion(it.id, it.title, order, it.formType, it.jsonData, it.otherJson, it.dynamicFormType)
             }
         `when`(gateway.expoPeriod(EXPO_1)).thenReturn(ExpoPeriod(today.toString(), today.toString()))
-        `when`(gateway.form(EXPO_1, "STANDARD", "FIELD", false)).thenReturn(
+        `when`(gateway.form(EXPO_1, "TRAINEE", "FIELD", false)).thenReturn(
             registrationForm("2020-01-01T00:00:00Z", "2020-01-02T00:00:00Z", fields),
         )
         for ((index, answers) in listOf(
@@ -321,22 +396,22 @@ class RegistrationHttpTests {
                     answers,
                     true,
                     "FIELD",
-                    null,
+                    "training-1",
                     null,
                     null,
                     "optional-$index",
                     FORM_ID,
                     questions,
                 )
-            `when`(gateway.participant("STANDARD", registration)).thenReturn(ParticipantRegistrationResult(42, "01012345678"))
+            `when`(gateway.participant("TRAINEE", registration)).thenReturn(ParticipantRegistrationResult(42, "01012345678"))
             mockMvc
                 .perform(
-                    post("/application/field/standard/$EXPO_1")
+                    post("/application/field/$EXPO_1")
                         .header("Idempotency-Key", "optional-$index")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(body(answers)),
+                        .content(body(answers, "training-1")),
                 ).andExpect(status().isCreated)
-            verify(gateway).participant("STANDARD", registration)
+            verify(gateway).participant("TRAINEE", registration)
         }
     }
 
@@ -346,18 +421,72 @@ class RegistrationHttpTests {
         `when`(gateway.expoPeriod(EXPO_1)).thenReturn(ExpoPeriod(today.toString(), today.toString()))
         val fields = listOf(field(1, "직업", "OCCUPATION"), field(2, "지역", "DEFAULT").copy(formType = "REGION"))
         for (field in fields) {
-            `when`(gateway.form(EXPO_1, "STANDARD", "FIELD", false)).thenReturn(
+            `when`(gateway.form(EXPO_1, "TRAINEE", "FIELD", false)).thenReturn(
                 registrationForm("2020-01-01T00:00:00Z", "2020-01-02T00:00:00Z", listOf(field.copy(requiredStatus = true))),
             )
             for (answers in listOf("{}", "{\"${field.title}\":null}", "{\"${field.title}\":\"\"}", "{\"${field.title}\":\"  \"}")) {
                 mockMvc
-                    .perform(post("/application/field/standard/$EXPO_1").contentType(MediaType.APPLICATION_JSON).content(body(answers)))
-                    .andExpect(status().isBadRequest)
+                    .perform(
+                        post("/application/field/$EXPO_1").contentType(MediaType.APPLICATION_JSON).content(body(answers, "training-1")),
+                    ).andExpect(status().isBadRequest)
+                    .andExpect(jsonPath("$.code").value("ANSWER_REQUIRED"))
+                    .andExpect(jsonPath("$.message").value("${field.title} 답변이 필요합니다."))
             }
         }
         verify(gateway, org.mockito.Mockito.times(8)).expoPeriod(EXPO_1)
-        verify(gateway, org.mockito.Mockito.times(8)).form(EXPO_1, "STANDARD", "FIELD", false)
+        verify(gateway, org.mockito.Mockito.times(8)).form(EXPO_1, "TRAINEE", "FIELD", false)
         verifyNoMoreInteractions(gateway)
+    }
+
+    @Test
+    fun `대문자 박람회 ID는 정규화해서 하위 서비스에 전달한다`() {
+        val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
+        `when`(gateway.expoPeriod(EXPO_1)).thenReturn(ExpoPeriod(today.toString(), today.toString()))
+        `when`(gateway.form(EXPO_1, "TRAINEE", "FIELD", false)).thenReturn(null)
+        val registration =
+            ParticipantRegistration(EXPO_1, "홍길동", "01012345678", "{}", true, "FIELD", "training-1", null, null, "request-1", null, null)
+        `when`(gateway.participant("TRAINEE", registration)).thenReturn(ParticipantRegistrationResult(42, "01012345678"))
+        mockMvc
+            .perform(
+                post("/application/field/${EXPO_1.uppercase()}")
+                    .header("Idempotency-Key", "request-1")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(body("{}", "training-1")),
+            ).andExpect(status().isCreated)
+        verify(gateway).participant("TRAINEE", registration)
+    }
+
+    @Test
+    fun `인증이 꺼진 박람회는 하이픈과 국가번호를 정규화한 번호를 전달한다`() {
+        val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
+        `when`(gateway.expoPeriod(EXPO_1)).thenReturn(ExpoPeriod(today.toString(), today.toString()))
+        `when`(gateway.form(EXPO_1, "TRAINEE", "FIELD", false)).thenReturn(null)
+        for ((index, phone) in listOf("010-1234-5678", "+82 10 12345678").withIndex()) {
+            val registration =
+                ParticipantRegistration(
+                    EXPO_1,
+                    "홍길동",
+                    "01012345678",
+                    "{}",
+                    true,
+                    "FIELD",
+                    "training-1",
+                    null,
+                    null,
+                    "phone-$index",
+                    null,
+                    null,
+                )
+            `when`(gateway.participant("TRAINEE", registration)).thenReturn(ParticipantRegistrationResult(42, "01012345678"))
+            mockMvc
+                .perform(
+                    post("/application/field/$EXPO_1")
+                        .header("Idempotency-Key", "phone-$index")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body("{}", "training-1").replace("01012345678", phone)),
+                ).andExpect(status().isCreated)
+            verify(gateway).participant("TRAINEE", registration)
+        }
     }
 
     @Test
@@ -473,7 +602,6 @@ class RegistrationHttpTests {
         for ((route, type, applicationType) in listOf(
             Triple("pre-standard", "STANDARD", "PRE"),
             Triple("", "TRAINEE", "PRE"),
-            Triple("field/standard", "STANDARD", "FIELD"),
             Triple("field", "TRAINEE", "FIELD"),
         )) {
             // 일반 사전등록은 행사 전날까지만 신규 접수한다(#171).
@@ -512,179 +640,7 @@ class RegistrationHttpTests {
     }
 
     @Test
-    fun `사전등록을 취소한 일행의 현장 재등록은 User가 이번에 FIELD로 만든 참가자만 Attendance 해제 대상으로 남긴다`() {
-        val today = LocalDate.now(ZoneId.of("Asia/Seoul")).toString()
-        `when`(gateway.expoPeriod(EXPO_5)).thenReturn(ExpoPeriod(today, today))
-        val fields = listOf(RegistrationField(9, "함께 오는 사람", "COMPANION", mapper.readTree("{}"), null, "DEFAULT"))
-        `when`(gateway.form(EXPO_5, "STANDARD", "FIELD", false)).thenReturn(
-            registrationForm(OffsetDateTime.now().minusDays(1).toString(), OffsetDateTime.now().plusDays(1).toString(), fields),
-        )
-        val questions = listOf(RegistrationQuestion(9, "함께 오는 사람", 0, "COMPANION", mapper.readTree("{}"), null, "DEFAULT"))
-        jdbc.update("DELETE FROM tb_session_attendance_outbox WHERE expo_id = ?::uuid", EXPO_5)
-        jdbc.update("DELETE FROM tb_preregister_application WHERE expo_id = ?::uuid", EXPO_5)
-        jdbc.update(
-            "INSERT INTO tb_preregister_session_state (expo_id, session_id, definition) VALUES (?::uuid, 1, '{\"startedAt\":\"2000-01-01T00:00:00Z\",\"endedAt\":\"2100-01-01T00:00:00Z\"}') ON CONFLICT DO NOTHING",
-            EXPO_5,
-        )
-        // 대표자 35와 동행자 36·37은 사전등록을 취소했다
-        jdbc.update(
-            "INSERT INTO tb_preregister_application (expo_id, session_id, representative_id, participant_id, status) " +
-                "VALUES (?::uuid, 1, 35, 35, 'CANCELLED'), (?::uuid, 1, 35, 36, 'CANCELLED'), (?::uuid, 1, 35, 37, 'CANCELLED')",
-            EXPO_5,
-            EXPO_5,
-            EXPO_5,
-        )
-
-        fun register(
-            requestId: String,
-            companions: Int,
-            result: ParticipantRegistrationResult,
-        ): List<Long> {
-            val answers =
-                mapper.writeValueAsString(
-                    mapOf("함께 오는 사람" to (1..companions).map { mapOf("name" to "동행$it", "occupation" to "GENERAL", "region" to "GWANGJU") }),
-                )
-            val registration =
-                ParticipantRegistration(
-                    EXPO_5,
-                    "홍길동",
-                    "01012345678",
-                    answers,
-                    true,
-                    "FIELD",
-                    null,
-                    null,
-                    null,
-                    requestId,
-                    FORM_ID,
-                    questions,
-                )
-            `when`(gateway.participant("STANDARD", registration)).thenReturn(result)
-            mockMvc
-                .perform(
-                    post("/application/field/standard/$EXPO_5")
-                        .header("Idempotency-Key", requestId)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(body(answers)),
-                ).andExpect(status().isCreated)
-            val ids =
-                jdbc.queryForList(
-                    "SELECT participant_id FROM tb_session_attendance_outbox WHERE expo_id = ?::uuid AND field_registered ORDER BY id",
-                    Long::class.java,
-                    EXPO_5,
-                )
-            jdbc.update("DELETE FROM tb_session_attendance_outbox WHERE expo_id = ?::uuid", EXPO_5)
-            return ids.filterNotNull()
-        }
-
-        // User가 실제로 보내는 형태(createdIds 없음)에 #275 fieldParticipantIds만 더한다.
-        fun user(
-            fieldParticipantIds: List<Long>?,
-            group: List<Long> = listOf(35, 36, 37),
-        ) = ParticipantRegistrationResult(35, "01012345678", group, fieldParticipantIds = fieldParticipantIds)
-
-        // 대표자와 기존 동행자의 최초 동시 현장 전환
-        assertEquals(listOf(35L, 36L, 37L), register("field-all", 2, user(listOf(35, 36, 37))))
-        // 대표자가 이미 FIELD이고 동행자 36만 다시 적었다. 다시 적지 않은 취소 동행자 37은 계속 막는다
-        assertEquals(listOf(35L, 36L), register("field-again", 1, user(listOf(36))))
-        // 새 FIELD 동행자 38은 이 서비스에 사전등록 이력이 없어 Attendance에 풀 기록이 없다
-        assertEquals(listOf(35L), register("field-new", 1, user(listOf(38), listOf(35, 36, 37, 38))))
-        // 같은 키 재시도는 User가 처음 목록을 돌려줘 같은 행을 다시 쌓는다(앞선 시도의 행이 빠졌어도 복구되고 Attendance PUT은 멱등이다)
-        repeat(2) { assertEquals(listOf(35L, 36L), register("field-retry", 1, user(listOf(36)))) }
-        // 새 키로 같은 내용을 다시 보내면 바뀐 사람이 없어 User가 빈 목록을 주므로 지금처럼 대표자 행 하나만 남는다
-        assertEquals(listOf(35L), register("field-resend", 1, user(emptyList())))
-        // 옛 User 응답처럼 fieldParticipantIds가 없으면 추정하지 않고 대표자만 푼다
-        assertEquals(listOf(35L), register("field-legacy", 2, user(null)))
-        jdbc.update("DELETE FROM tb_preregister_application WHERE expo_id = ?::uuid", EXPO_5)
-    }
-
-    @Test
-    fun `사전등록 이력이 있는 번호의 현장등록은 오늘 회차 확정이면 409로 거절하고 아니면 기존 FIELD 등록 요청을 보낸다`() {
-        val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
-        `when`(gateway.expoPeriod(EXPO_5)).thenReturn(ExpoPeriod(today.toString(), today.plusDays(1).toString()))
-        `when`(gateway.form(EXPO_5, "STANDARD", "FIELD", false)).thenReturn(
-            registrationForm(OffsetDateTime.now().minusDays(1).toString(), OffsetDateTime.now().plusDays(1).toString()),
-        )
-        listOf("tb_session_attendance_outbox", "tb_preregister_application", "tb_preregister_reservation", "tb_preregister_session_state")
-            .forEach { jdbc.update("DELETE FROM $it WHERE expo_id = ?::uuid", EXPO_5) }
-        // 회차 1은 오늘 00:00 KST, 회차 2는 내일 00:00 KST에 시작한다.
-        listOf(1L to today, 2L to today.plusDays(1)).forEach { (session, day) ->
-            val start = day.atStartOfDay(ZoneId.of("Asia/Seoul")).toInstant()
-            jdbc.update(
-                "INSERT INTO tb_preregister_session_state (expo_id, session_id, definition) VALUES (?::uuid, ?, ?::jsonb)",
-                EXPO_5,
-                session,
-                """{"startedAt":"$start","endedAt":"${start.plusSeconds(7200)}"}""",
-            )
-        }
-        jdbc.update(
-            "INSERT INTO tb_preregister_reservation (expo_id, request_id, session_id, command, user_request, applicants, state) " +
-                "VALUES (?::uuid, 'pre-35', 1, '{}', '{\"phoneNumber\":\"010-1234-5678\"}', 2, 'COMPLETED')",
-            EXPO_5,
-        )
-        // 대표자 35는 오늘 회차에 확정, 동행자 36은 다른 날 회차에 확정돼 있다.
-        jdbc.update(
-            "INSERT INTO tb_preregister_application " +
-                "(expo_id, session_id, representative_id, participant_id, status, reservation_request_id) " +
-                "VALUES (?::uuid, 1, 35, 35, 'CONFIRMED', 'pre-35'), (?::uuid, 2, 35, 36, 'CONFIRMED', 'pre-35')",
-            EXPO_5,
-            EXPO_5,
-        )
-
-        fun registration(requestId: String) =
-            ParticipantRegistration(
-                EXPO_5,
-                "홍길동",
-                "01012345678",
-                "{}",
-                true,
-                "FIELD",
-                null,
-                null,
-                null,
-                requestId,
-                FORM_ID,
-                emptyList(),
-            )
-
-        fun submit(requestId: String) =
-            mockMvc.perform(
-                post("/application/field/standard/$EXPO_5")
-                    .header("Idempotency-Key", requestId)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .content(body("{}")),
-            )
-        submit("today")
-            .andExpect(status().isConflict)
-            .andExpect(jsonPath("$.code").value("ALREADY_PREREGISTERED_TODAY"))
-            .andExpect(jsonPath("$.message").value("이미 사전등록하셨습니다. 받으신 QR로 입장해 주세요."))
-        verify(gateway, never()).participant("STANDARD", registration("today"))
-        for ((requestId, update) in listOf(
-            "other-day" to "UPDATE tb_preregister_application SET session_id = 2 WHERE participant_id = 35",
-            "all-cancelled" to "UPDATE tb_preregister_application SET status = 'CANCELLED'",
-        )) {
-            jdbc.update(update)
-            `when`(gateway.participant("STANDARD", registration(requestId)))
-                .thenReturn(ParticipantRegistrationResult(35, "01012345678", listOf(35)))
-            submit(requestId).andExpect(status().isCreated)
-            verify(gateway).participant("STANDARD", registration(requestId))
-            // 다른 날 확정 회차가 남아도 Attendance에 현장 재등록을 알려 그 회차 제한을 뺀다.
-            assertEquals(
-                listOf(35L),
-                jdbc.queryForList(
-                    "SELECT participant_id FROM tb_session_attendance_outbox WHERE expo_id = ?::uuid AND field_registered",
-                    Long::class.java,
-                    EXPO_5,
-                ),
-            )
-            jdbc.update("DELETE FROM tb_session_attendance_outbox WHERE expo_id = ?::uuid", EXPO_5)
-        }
-        listOf("tb_preregister_application", "tb_preregister_reservation", "tb_preregister_session_state")
-            .forEach { jdbc.update("DELETE FROM $it WHERE expo_id = ?::uuid", EXPO_5) }
-    }
-
-    @Test
-    fun `잘못된 동행자 답변은 네 등록 경로 모두 User 호출 전에 거부한다`() {
+    fun `잘못된 동행자 답변은 세 등록 경로 모두 User 호출 전에 거부한다`() {
         val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
         `when`(gateway.expoPeriod(EXPO_1)).thenReturn(ExpoPeriod(today.toString(), today.toString()))
         val valid = mapOf("name" to "동행자", "occupation" to "GENERAL", "region" to "OTHER")
@@ -720,7 +676,6 @@ class RegistrationHttpTests {
         for ((route, type, applicationType) in listOf(
             Triple("pre-standard", "STANDARD", "PRE"),
             Triple("", "TRAINEE", "PRE"),
-            Triple("field/standard", "STANDARD", "FIELD"),
             Triple("field", "TRAINEE", "FIELD"),
         )) {
             // 일반 사전등록은 행사 전날까지만 신규 접수한다(#171).
@@ -748,7 +703,7 @@ class RegistrationHttpTests {
             }
             verify(gateway, org.mockito.Mockito.times(invalid.size)).form(EXPO_1, type, applicationType, applicationType == "PRE")
         }
-        verify(gateway, org.mockito.Mockito.times(invalid.size * 4)).expoPeriod(EXPO_1)
+        verify(gateway, org.mockito.Mockito.times(invalid.size * 3)).expoPeriod(EXPO_1)
         verifyNoMoreInteractions(gateway)
     }
 
@@ -1076,14 +1031,24 @@ class RegistrationHttpTests {
         verifyNoMoreInteractions(gateway)
     }
 
+    // 현장 방문이 언제나 켜져 있으므로 일반 현장 등록 구 경로는 방문일 선택 경로로 보낸다.
+    @Test
+    fun `일반 현장 등록 구 경로는 하위 서비스 호출 전에 방문일 선택을 요구한다`() {
+        mockMvc
+            .perform(post("/application/field/standard/$EXPO_1").contentType(MediaType.APPLICATION_JSON).content(body("{}")))
+            .andExpect(status().isConflict)
+            .andExpect(jsonPath("$.code").value("FIELD_VISIT_SELECTION_REQUIRED"))
+        org.mockito.Mockito.verifyNoInteractions(gateway)
+    }
+
     @Test
     fun `User 계약보다 긴 재시도 키는 하위 서비스를 호출하기 전에 거부한다`() {
         mockMvc
             .perform(
-                post("/application/field/standard/$EXPO_1")
+                post("/application/field/$EXPO_1")
                     .header("Idempotency-Key", "a".repeat(101))
                     .contentType(MediaType.APPLICATION_JSON)
-                    .content(body("{}")),
+                    .content(body("{}", "training-1")),
             ).andExpect(status().isBadRequest)
         verifyNoMoreInteractions(gateway)
     }
@@ -1092,7 +1057,7 @@ class RegistrationHttpTests {
     fun `박람회 날짜 응답이 잘못되면 502를 반환한다`() {
         `when`(gateway.expoPeriod(EXPO_1)).thenReturn(ExpoPeriod("invalid", "2026-12-31"))
         mockMvc
-            .perform(post("/application/field/standard/$EXPO_1").contentType(MediaType.APPLICATION_JSON).content(body("{}")))
+            .perform(post("/application/field/$EXPO_1").contentType(MediaType.APPLICATION_JSON).content(body("{}", "training-1")))
             .andExpect(status().isBadGateway)
     }
 
@@ -1107,57 +1072,19 @@ class RegistrationHttpTests {
     }
 
     @Test
-    fun `대문자 박람회 ID는 정규화해서 하위 서비스에 전달한다`() {
-        val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
-        `when`(gateway.expoPeriod(EXPO_1)).thenReturn(ExpoPeriod(today.toString(), today.toString()))
-        `when`(gateway.form(EXPO_1, "STANDARD", "FIELD", false)).thenReturn(null)
-        val registration =
-            ParticipantRegistration(EXPO_1, "홍길동", "01012345678", "{}", true, "FIELD", null, null, null, "request-1", null, null)
-        `when`(gateway.participant("STANDARD", registration)).thenReturn(ParticipantRegistrationResult(42, "01012345678"))
-        mockMvc
-            .perform(
-                post("/application/field/standard/${EXPO_1.uppercase()}")
-                    .header("Idempotency-Key", "request-1")
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .content(body("{}")),
-            ).andExpect(status().isCreated)
-        verify(gateway).countStandard(EXPO_1, 42)
-    }
-
-    @Test
     fun `인증이 꺼진 박람회는 휴대전화가 아닌 번호를 저장 전에 400으로 거부한다`() {
         val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
         `when`(gateway.expoPeriod(EXPO_1)).thenReturn(ExpoPeriod(today.toString(), today.toString()))
         for (phone in listOf("0212345678", "1012345678", "010123", "+8201012345678")) {
             mockMvc
                 .perform(
-                    post("/application/field/standard/$EXPO_1")
+                    post("/application/field/$EXPO_1")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(body("{}").replace("01012345678", phone)),
+                        .content(body("{}", "training-1").replace("01012345678", phone)),
                 ).andExpect(status().isBadRequest)
         }
         verify(gateway, times(4)).expoPeriod(EXPO_1)
         verifyNoMoreInteractions(gateway)
-    }
-
-    @Test
-    fun `인증이 꺼진 박람회는 하이픈과 국가번호를 정규화한 번호를 전달한다`() {
-        val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
-        `when`(gateway.expoPeriod(EXPO_1)).thenReturn(ExpoPeriod(today.toString(), today.toString()))
-        `when`(gateway.form(EXPO_1, "STANDARD", "FIELD", false)).thenReturn(null)
-        for ((index, phone) in listOf("010-1234-5678", "+82 10 12345678").withIndex()) {
-            val registration =
-                ParticipantRegistration(EXPO_1, "홍길동", "01012345678", "{}", true, "FIELD", null, null, null, "phone-$index", null, null)
-            `when`(gateway.participant("STANDARD", registration)).thenReturn(ParticipantRegistrationResult(42, "01012345678"))
-            mockMvc
-                .perform(
-                    post("/application/field/standard/$EXPO_1")
-                        .header("Idempotency-Key", "phone-$index")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(body("{}").replace("01012345678", phone)),
-                ).andExpect(status().isCreated)
-            verify(gateway).participant("STANDARD", registration)
-        }
     }
 
     @Test
@@ -1196,6 +1123,149 @@ class RegistrationHttpTests {
         verify(gateway).form(EXPO_1, "TRAINEE", "FIELD", false)
         verifyNoMoreInteractions(gateway)
     }
+
+    // #418: 각 등록 경로의 기능 OFF는 409 FEATURE_DISABLED, 정책 해석 불가는 503이며 폼·User 호출 전에 끝난다.
+    @Test
+    fun `등록 기능이 꺼졌거나 확인할 수 없으면 세 등록 경로는 폼과 User 호출 전에 거절한다`() {
+        val day = LocalDate.now(ZoneId.of("Asia/Seoul")).plusDays(1).toString()
+        for ((route, feature) in listOf(
+            "pre-standard" to "PRE_REGISTRATION",
+            "" to "PRE_REGISTRATION",
+            "field" to "FIELD_REGISTRATION",
+        )) {
+            val path = if (route.isEmpty()) "/application/$EXPO_5" else "/application/$route/$EXPO_5"
+            `when`(gateway.expoPeriod(EXPO_5)).thenReturn(
+                ExpoPeriod(day, day).apply { featureStates = ExpoFeature.ALL_ON + (feature to false) },
+            )
+            mockMvc
+                .perform(post(path).contentType(MediaType.APPLICATION_JSON).content(body("{}", "training-1")))
+                .andExpect(status().isConflict)
+                .andExpect(jsonPath("$.code").value("FEATURE_DISABLED"))
+            `when`(gateway.expoPeriod(EXPO_5)).thenReturn(ExpoPeriod(day, day).apply { featureStates = null })
+            mockMvc
+                .perform(post(path).contentType(MediaType.APPLICATION_JSON).content(body("{}", "training-1")))
+                .andExpect(status().isServiceUnavailable)
+        }
+        verify(gateway, never()).form(
+            org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.anyBoolean(),
+        )
+        verify(gateway, never()).participant(
+            org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.any(ParticipantRegistration::class.java) ?: registrationStub(),
+        )
+    }
+
+    @Test
+    fun `동행자 등록이 꺼지면 동행자가 있는 등록만 User 호출 전에 거절한다`() {
+        val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
+        `when`(gateway.expoPeriod(EXPO_2)).thenReturn(
+            ExpoPeriod(
+                today.toString(),
+                today.toString(),
+            ).apply { featureStates = ExpoFeature.ALL_ON + ("COMPANION_REGISTRATION" to false) },
+        )
+        val fields = listOf(RegistrationField(9, "함께 오는 사람", "COMPANION", mapper.readTree("{}"), null, "DEFAULT"))
+        `when`(gateway.form(EXPO_2, "TRAINEE", "FIELD", false)).thenReturn(registrationForm(today.toString(), today.toString(), fields))
+        val companion =
+            mapper.writeValueAsString(
+                mapOf("함께 오는 사람" to listOf(mapOf("name" to "김동행", "occupation" to "GENERAL", "region" to "OTHER"))),
+            )
+        mockMvc
+            .perform(post("/application/field/$EXPO_2").contentType(MediaType.APPLICATION_JSON).content(body(companion, "training-1")))
+            .andExpect(status().isConflict)
+            .andExpect(jsonPath("$.code").value("FEATURE_DISABLED"))
+        verify(gateway, never()).participant(
+            org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.any(ParticipantRegistration::class.java) ?: registrationStub(),
+        )
+        val questions =
+            fields.mapIndexed { order, item ->
+                RegistrationQuestion(item.id, item.title, order, item.formType, item.jsonData, item.otherJson, item.dynamicFormType)
+            }
+        val alone = mapper.writeValueAsString(mapOf("함께 오는 사람" to emptyList<Any>()))
+        val registration =
+            ParticipantRegistration(
+                EXPO_2,
+                "홍길동",
+                "01012345678",
+                alone,
+                true,
+                "FIELD",
+                "training-1",
+                null,
+                null,
+                "companion-off",
+                FORM_ID,
+                questions,
+            )
+        `when`(gateway.participant("TRAINEE", registration)).thenReturn(ParticipantRegistrationResult(7, "01012345678"))
+        mockMvc
+            .perform(
+                post("/application/field/$EXPO_2")
+                    .header("Idempotency-Key", "companion-off")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(body(alone, "training-1")),
+            ).andExpect(status().isCreated)
+        verify(gateway).participant("TRAINEE", registration)
+    }
+
+    @Test
+    fun `Expo 기능 응답은 effectiveEnabled 배열만 허용하고 토큰 오류와 구형 응답은 503이다`() {
+        val responses =
+            ArrayDeque(
+                listOf(
+                    200 to
+                        """"features":[{"key":"PRE_REGISTRATION","configuredEnabled":true,"effectiveEnabled":true},{"key":"FIELD_REGISTRATION","configuredEnabled":true,"effectiveEnabled":false}],""",
+                    200 to "",
+                    200 to """"features":{"PRE_REGISTRATION":true},""",
+                    200 to """"features":[{"key":"PRE_REGISTRATION","effectiveEnabled":"true"}],""",
+                    200 to
+                        """"features":[{"key":"PRE_REGISTRATION","effectiveEnabled":true},{"key":"PRE_REGISTRATION","effectiveEnabled":true}],""",
+                    401 to "",
+                    500 to "",
+                ),
+            )
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/internal/expo/") { exchange ->
+            val (code, features) = responses.removeFirst()
+            val response =
+                """{$features"startedDay":"2026-10-01","finishedDay":"2026-10-31","participantPhoneVerificationRequired":false,"participantPhoneVerificationRevision":0}"""
+                    .toByteArray()
+            exchange.sendResponseHeaders(code, response.size.toLong())
+            exchange.responseBody.use { it.write(response) }
+        }
+        server.start()
+        try {
+            val url = "http://127.0.0.1:${server.address.port}"
+            val actual = RegistrationGateway(mapper, url, url, url, "expo-token", "form-token", "user-token")
+            val period = actual.expoPeriod(EXPO_1)
+            period.requireFeatures("PRE_REGISTRATION")
+            assertEquals(
+                HttpStatus.CONFLICT,
+                assertThrows<ResponseStatusException> { period.requireFeatures("FIELD_REGISTRATION") }.statusCode,
+            )
+            assertEquals(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                assertThrows<ResponseStatusException> { period.requireFeatures("COMPANION_REGISTRATION") }.statusCode,
+            )
+            repeat(4) {
+                assertEquals(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    assertThrows<ResponseStatusException> { actual.requireFeatures(EXPO_1, "PRE_REGISTRATION") }.statusCode,
+                )
+            }
+            repeat(2) {
+                assertEquals(HttpStatus.SERVICE_UNAVAILABLE, assertThrows<ResponseStatusException> { actual.expoPeriod(EXPO_1) }.statusCode)
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    private fun registrationStub() = ParticipantRegistration("", "", "", "", true, "", null, null, null, "", null, null)
 
     private fun body(
         answers: String,

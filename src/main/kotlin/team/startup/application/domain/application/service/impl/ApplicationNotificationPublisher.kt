@@ -1,18 +1,13 @@
 package team.startup.application.domain.application.service.impl
 
 import com.fasterxml.jackson.annotation.JsonInclude
-import org.apache.kafka.clients.producer.KafkaProducer
-import org.apache.kafka.clients.producer.Producer
-import org.apache.kafka.clients.producer.ProducerConfig
-import org.apache.kafka.clients.producer.ProducerRecord
-import org.apache.kafka.common.serialization.StringSerializer
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.beans.factory.annotation.Value
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.kafka.core.KafkaTemplate
 import org.springframework.scheduling.annotation.EnableScheduling
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler
@@ -41,29 +36,17 @@ data class ApplicationNotificationEvent(
 )
 
 @Configuration
-@ConditionalOnProperty(name = ["application.notifications.enabled"], havingValue = "true")
 class ApplicationNotificationKafkaConfig {
     @Bean
     fun applicationNotificationScheduler(): ThreadPoolTaskScheduler =
         ThreadPoolTaskScheduler().apply { setThreadNamePrefix("application-notification-") }
 
-    @Bean(destroyMethod = "close")
+    @Bean
     fun applicationNotificationProducer(
         @Value("\${application.notifications.bootstrap-servers:}") servers: String,
-    ): Producer<String, String> {
+    ): KafkaTemplate<String, String> {
         require(servers.isNotBlank()) { "APPLICATION_NOTIFICATIONS_BOOTSTRAP_SERVERS must be configured" }
-        return KafkaProducer(
-            mapOf(
-                ProducerConfig.BOOTSTRAP_SERVERS_CONFIG to servers,
-                ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG to StringSerializer::class.java,
-                ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG to StringSerializer::class.java,
-                ProducerConfig.ACKS_CONFIG to "all",
-                ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG to true,
-                ProducerConfig.MAX_BLOCK_MS_CONFIG to 5000,
-                ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG to 10000,
-                ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG to 30000,
-            ),
-        )
+        return kafkaTemplate(servers)
     }
 }
 
@@ -74,12 +57,11 @@ class ApplicationNotificationKafkaConfig {
  */
 @Component
 @EnableScheduling
-@ConditionalOnProperty(name = ["application.notifications.enabled"], havingValue = "true")
 class ApplicationNotificationPublisher(
     private val repository: ApplicationNotificationRepository,
     private val resolver: ApplicationNotificationResolver,
     private val jdbc: JdbcTemplate,
-    @Qualifier("applicationNotificationProducer") private val producer: Producer<String, String>,
+    @Qualifier("applicationNotificationProducer") private val producer: KafkaTemplate<String, String>,
     private val mapper: ObjectMapper,
     @Value("\${application.notifications.publish-from:}") publishFrom: String,
     @Value("\${application.notifications.topic:notification.sms.requested}") private val topic: String,
@@ -114,7 +96,7 @@ class ApplicationNotificationPublisher(
             if (rows.isEmpty()) return@withDeliveryLock
             val resolved =
                 try {
-                    rows.map(resolver::resolve)
+                    resolver.resolveBatch(rows)
                 } catch (exception: Exception) {
                     repository.deferred(scoped, rows.map { it.id })
                     throw exception
@@ -160,7 +142,7 @@ class ApplicationNotificationPublisher(
                 cancelledBy = first.row.cancelledBy,
                 scope = first.scope,
             )
-        producer.send(ProducerRecord(topic, eventId.toString(), mapper.writeValueAsString(event))).get(35, TimeUnit.SECONDS)
+        producer.send(topic, eventId.toString(), mapper.writeValueAsString(event)).get(35, TimeUnit.SECONDS)
     }
 
     companion object {

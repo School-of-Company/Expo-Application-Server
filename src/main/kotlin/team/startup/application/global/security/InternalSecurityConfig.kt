@@ -21,7 +21,6 @@ import java.security.MessageDigest
 @Configuration
 class InternalSecurityConfig(
     private val internalTokenVerifier: InternalTokenVerifier,
-    @Value("\${application.registration.enabled:false}") private val registrationEnabled: Boolean,
     @Value("\${swagger.enabled:false}") private val swaggerEnabled: Boolean,
 ) {
     @Bean
@@ -45,7 +44,7 @@ class InternalSecurityConfig(
                 csrf.ignoringRequestMatchers(internal)
                 csrf.ignoringRequestMatchers(adminGroupMessages)
                 csrf.ignoringRequestMatchers(pageViews)
-                if (registrationEnabled) csrf.ignoringRequestMatchers(*registration.toTypedArray())
+                csrf.ignoringRequestMatchers(*registration.toTypedArray())
             }.authorizeHttpRequests { requests ->
                 requests
                     .dispatcherTypeMatchers(DispatcherType.ERROR)
@@ -111,14 +110,12 @@ class InternalSecurityConfig(
                     ->
                     AuthorizationDecision(internalTokenVerifier.matches(context.request.getHeader("X-Internal-Token")))
                 }
-                if (registrationEnabled) requests.requestMatchers(*registration.toTypedArray()).permitAll()
+                requests.requestMatchers(*registration.toTypedArray()).permitAll()
                 requests
                     .anyRequest()
                     .authenticated()
-            }.exceptionHandling { it.defaultAuthenticationEntryPointFor(HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED), internal) }
+            }.exceptionHandling { it.authenticationEntryPoint(HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)) }
             .cors(withDefaults())
-            .httpBasic { }
-            .formLogin { }
             .build()
     }
 }

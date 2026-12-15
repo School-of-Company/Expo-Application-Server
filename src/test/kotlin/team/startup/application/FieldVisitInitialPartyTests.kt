@@ -71,6 +71,7 @@ class FieldVisitInitialPartyTests {
         val dataSource = DriverManagerDataSource(postgres.jdbcUrl, postgres.username, postgres.password)
         Flyway
             .configure()
+            .configuration(mapOf("flyway.postgresql.transactional.lock" to "false"))
             .dataSource(dataSource)
             .load()
             .migrate()
@@ -105,7 +106,9 @@ class FieldVisitInitialPartyTests {
                         }
 
                         path.startsWith("/internal/expo/") -> {
-                            200 to """{"startedDay":"${expoDays.first}","finishedDay":"${expoDays.second}",""" +
+                            200 to
+                                """{"features":${ExpoFeatureFixtures.json()},""" +
+                                """"startedDay":"${expoDays.first}","finishedDay":"${expoDays.second}",""" +
                                 """"participantPhoneVerificationRequired":true,"participantPhoneVerificationRevision":1}"""
                         }
 
@@ -133,7 +136,6 @@ class FieldVisitInitialPartyTests {
                 "token",
                 attendanceUrl = url,
                 attendanceToken = "token",
-                fieldVisitsEnabled = true,
                 fieldVisits = visits,
             )
         service =
@@ -142,8 +144,6 @@ class FieldVisitInitialPartyTests {
                 visits,
                 FieldVisitRequestRepository(jdbc, mapper),
                 TransactionTemplate(DataSourceTransactionManager(dataSource)),
-                true,
-                true,
                 PreregisterSessionRepository(jdbc, mapper),
                 mapper = mapper,
             )
