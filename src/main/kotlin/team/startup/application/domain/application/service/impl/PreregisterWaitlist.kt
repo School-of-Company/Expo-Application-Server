@@ -1,5 +1,7 @@
 package team.startup.application.domain.application.service.impl
 
+import io.micrometer.context.ContextExecutorService
+import io.micrometer.context.ContextSnapshotFactory
 import org.slf4j.LoggerFactory
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Component
@@ -33,7 +35,12 @@ class PreregisterWaitlist(
     private val log = LoggerFactory.getLogger(javaClass)
 
     // one daemon thread keeps Expo/Form calls off requests and the shared scheduler; promotions serialize on the Expo lock anyway.
-    private val executor = Executors.newSingleThreadExecutor { Thread(it, "preregister-waitlist").apply { isDaemon = true } }
+    // 요청 스레드의 trace 컨텍스트를 넘겨 승급 로그와 하위 호출이 요청과 같은 traceId를 갖게 한다
+    private val executor =
+        ContextExecutorService.wrap(
+            Executors.newSingleThreadExecutor { Thread(it, "preregister-waitlist").apply { isDaemon = true } },
+            ContextSnapshotFactory.builder().build(),
+        )
     private val queued = ConcurrentHashMap.newKeySet<Pair<UUID, Long>>()
 
     fun now(): Instant = clock.instant()
