@@ -3,6 +3,8 @@ package team.startup.application.domain.application.service.impl
 import io.github.resilience4j.circuitbreaker.CircuitBreaker
 import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry
+import io.micrometer.tracing.Tracer
+import io.micrometer.tracing.propagation.Propagator
 import org.springframework.stereotype.Component
 import java.io.IOException
 import java.net.http.HttpClient
@@ -35,7 +37,11 @@ object Downstream {
  * 던지므로 호출부는 기존의 연결 실패 처리로 같은 오류를 돌려준다.
  */
 @Component
-class DownstreamCircuits {
+class DownstreamCircuits(
+    // JDK HttpClient 호출에는 feign-micrometer가 닿지 않아 여기서 현재 trace를 싣는다. 없으면(직접 만든 인스턴스) 그대로 보낸다
+    private val tracer: Tracer? = null,
+    private val propagator: Propagator? = null,
+) {
     private val registry =
         CircuitBreakerRegistry.of(
             CircuitBreakerConfig
@@ -55,14 +61,25 @@ class DownstreamCircuits {
         request: HttpRequest,
         handler: HttpResponse.BodyHandler<T>,
     ): HttpResponse<T> {
-        val idempotent = request.method() == "GET"
+        val outgoing = traced(request)
+        val idempotent = outgoing.method() == "GET"
         return try {
-            attempt(service, client, request, handler, willRetry = idempotent)
+            attempt(service, client, outgoing, handler, willRetry = idempotent)
         } catch (e: IOException) {
             if (!idempotent || !retryable(e)) throw e
             pause()
-            attempt(service, client, request, handler, willRetry = false)
+            attempt(service, client, outgoing, handler, willRetry = false)
         }
+    }
+
+    /** 현재 trace를 traceparent(있으면 tracestate)로 싣는다. Feign 경로는 이미 실어 보내므로 다시 넣지 않는다. */
+    private fun traced(request: HttpRequest): HttpRequest {
+        val context = tracer?.currentTraceContext()?.context() ?: return request
+        if (propagator == null || request.headers().firstValue(TRACEPARENT).isPresent) return request
+        // 복사본은 URI·메서드·본문·헤더·타임아웃·버전을 그대로 가진다(HttpRequest.newBuilder(request, filter))
+        val builder = HttpRequest.newBuilder(request) { _, _ -> true }
+        propagator.inject(context, builder) { carrier, key, value -> carrier?.setHeader(key, value) }
+        return builder.build()
     }
 
     private fun pause() {
@@ -114,6 +131,7 @@ class DownstreamCircuits {
     private fun retryable(e: IOException) = e !is HttpTimeoutException && e !is DownstreamCircuitOpenException
 
     private companion object {
+        const val TRACEPARENT = "traceparent"
         const val WINDOW_SIZE = 20
         const val MIN_CALLS = 10
         const val FAILURE_RATE_THRESHOLD = 50f

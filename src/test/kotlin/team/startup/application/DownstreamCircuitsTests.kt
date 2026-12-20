@@ -2,6 +2,13 @@ package team.startup.application
 
 import com.sun.net.httpserver.HttpServer
 import io.github.resilience4j.circuitbreaker.CircuitBreaker
+import io.micrometer.tracing.otel.bridge.OtelCurrentTraceContext
+import io.micrometer.tracing.otel.bridge.OtelPropagator
+import io.micrometer.tracing.otel.bridge.OtelTracer
+import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator
+import io.opentelemetry.context.propagation.ContextPropagators
+import io.opentelemetry.sdk.OpenTelemetrySdk
+import io.opentelemetry.sdk.trace.SdkTracerProvider
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -28,6 +35,10 @@ class DownstreamCircuitsTests {
     private val hits = AtomicInteger()
 
     @Volatile private var code = 500
+
+    @Volatile private var seen: Map<String, List<String>> = emptyMap()
+
+    @Volatile private var seenBody = ""
     private val circuits = DownstreamCircuits()
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build()
 
@@ -36,7 +47,8 @@ class DownstreamCircuitsTests {
         server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") { exchange ->
             hits.incrementAndGet()
-            exchange.requestBody.readAllBytes()
+            seen = exchange.requestHeaders.mapKeys { it.key.lowercase() } + ("method" to listOf(exchange.requestMethod))
+            seenBody = exchange.requestBody.readAllBytes().decodeToString()
             exchange.sendResponseHeaders(code, -1)
             exchange.close()
         }
@@ -168,5 +180,90 @@ class DownstreamCircuitsTests {
         val before = hits.get()
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, assertThrows(ResponseStatusException::class.java) { gateway.find(expo, 7) }.statusCode)
         assertEquals(before, hits.get())
+    }
+
+    private val otel =
+        OpenTelemetrySdk
+            .builder()
+            .setTracerProvider(SdkTracerProvider.builder().build())
+            .setPropagators(ContextPropagators.create(W3CTraceContextPropagator.getInstance()))
+            .build()
+    private val tracer = OtelTracer(otel.getTracer("test"), OtelCurrentTraceContext()) { }
+    private val traced = DownstreamCircuits(tracer, OtelPropagator(otel.propagators, otel.getTracer("test")))
+
+    private fun <T> inSpan(block: (String) -> T): T {
+        val span = tracer.nextSpan().start()
+        try {
+            tracer.withSpan(span).use { return block(span.context().traceId()) }
+        } finally {
+            span.end()
+        }
+    }
+
+    @Test
+    fun `현재 trace를 traceparent로 싣고 메서드 본문 헤더는 그대로 보낸다`() {
+        code = 200
+        val request =
+            HttpRequest
+                .newBuilder(uri())
+                .header("X-Internal-Token", "t")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"a\":1}"))
+                .build()
+
+        val traceId =
+            inSpan {
+                traced.send(Downstream.EXPO, client, request, HttpResponse.BodyHandlers.discarding())
+                it
+            }
+
+        val traceparent = seen.getValue("traceparent").single()
+        assertEquals(traceId, traceparent.split("-")[1])
+        assertEquals(listOf("POST"), seen["method"])
+        assertEquals(listOf("t"), seen["x-internal-token"])
+        assertEquals("{\"a\":1}", seenBody)
+    }
+
+    @Test
+    fun `이미 traceparent가 있으면 그대로 두고 하나만 보낸다`() {
+        code = 200
+        val feign = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+        val request =
+            HttpRequest
+                .newBuilder(uri())
+                .header("traceparent", feign)
+                .GET()
+                .build()
+
+        inSpan { traced.send(Downstream.EXPO, client, request, HttpResponse.BodyHandlers.discarding()) }
+
+        assertEquals(listOf(feign), seen["traceparent"])
+    }
+
+    @Test
+    fun `trace가 없으면 traceparent를 싣지 않는다`() {
+        code = 200
+        traced.send(Downstream.EXPO, client, get(), HttpResponse.BodyHandlers.discarding())
+
+        assertEquals(null, seen["traceparent"])
+    }
+
+    @Test
+    fun `trace를 실은 요청도 원래 타임아웃을 지킨다`() {
+        server.removeContext("/")
+        server.createContext("/") { exchange ->
+            Thread.sleep(600)
+            exchange.sendResponseHeaders(200, -1)
+            exchange.close()
+        }
+        val slow =
+            HttpRequest
+                .newBuilder(uri())
+                .timeout(Duration.ofMillis(100))
+                .GET()
+                .build()
+
+        assertThrows(java.net.http.HttpTimeoutException::class.java) {
+            inSpan { traced.send(Downstream.NOTIFICATION, client, slow, HttpResponse.BodyHandlers.discarding()) }
+        }
     }
 }
